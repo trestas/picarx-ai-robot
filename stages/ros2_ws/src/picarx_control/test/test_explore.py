@@ -81,3 +81,18 @@ def test_stuck_detection():
     assert not e.is_stuck(0.2, 0.0, True)
     x, y = e.obstacle_from_stuck((1.0, 1.0, math.pi), 1)
     assert x < 1.0 and math.isclose(y, 1.0, abs_tol=1e-9)
+
+
+def test_edge_ahead_distance_and_angle():
+    head_on = [(0.3, y / 100) for y in range(-10, 11, 4)]
+    distance, angle = e.edge_ahead((0, 0, 0), head_on)
+    assert math.isclose(distance, 0.3, abs_tol=0.01) and angle < 0.05
+    slanted = [(0.3 + y / 100, y / 100) for y in range(-10, 11, 4)]
+    assert e.edge_ahead((0, 0, 0), slanted)[1] > e.MAX_CLIMB_ANGLE
+    assert e.edge_ahead((0, 0, math.pi), head_on) is None
+
+
+def test_climb_judgement():
+    assert e.climbed(0.45, 0.40, False)
+    assert not e.climbed(0.45, 0.15, False)
+    assert not e.climbed(0.45, 0.45, True)

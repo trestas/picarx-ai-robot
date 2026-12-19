@@ -24,6 +24,8 @@ from picarx_control import explore as ex
 from picarx_control.motion import scan_points
 
 SPEED = 0.12        # commanded m/s; measured about the same
+CLIMB_SPEED = 0.20  # momentum to get the wheels over a threshold (PWM 25)
+CLIMB_PAST = 0.15   # drive this far beyond the edge
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
 MAX_STUCK = 3
 
@@ -36,7 +38,10 @@ class ExplorerNode(Node):
         self.image = self.declare_parameter("debug_image", "").value
         self.camera = self.declare_parameter("camera", True).value
         self.frame = self.declare_parameter("frame_path", "/tmp/explorer_frame.jpg").value
+        self.climb = self.declare_parameter("climb", True).value
         self.scan = None
+        self.edges, self.crossed = [], []  # low edges to try; edges already driven over
+        self.climbing = False
 
         self.map = None
         self.memory, self.blacklist = [], []
@@ -86,9 +91,10 @@ class ExplorerNode(Node):
             return
         points = stepedge.obstacle_points(stepedge.find_edges(image), self.scan)
         new = [p for p in stepedge.to_map(points, pose)
-               if all(math.dist(p, m) > 0.05 for m in self.memory)]
+               if all(math.dist(p, m) > 0.05 for m in self.memory + self.edges)
+               and all(math.dist(p, m) > 0.15 for m in self.crossed)]
         if new:
-            self.memory.extend(new)
+            (self.edges if self.climb else self.memory).extend(new)
             nearest = min(math.dist(p, pose[:2]) for p in new)
             self.say(f"camera: low edge {nearest * 100:.0f} cm away that the lidar misses "
                      f"({len(new)} points remembered)")
@@ -123,6 +129,8 @@ class ExplorerNode(Node):
             self.drive_tick(now)
         elif self.phase == "settle" and now - self.since > SETTLE:
             self.judge()
+        elif self.phase == "done" and self.drive:
+            raise SystemExit
 
     def plan_once(self):
         pose = self.pose("map")
@@ -147,6 +155,27 @@ class ExplorerNode(Node):
             return
         steps, goal = result
         direction, curvature, length = ex.next_step(steps)
+        self.climbing = False
+        ahead = ex.edge_ahead(pose, self.edges) if direction > 0 else None
+        if ahead is not None:
+            distance, angle = ahead
+            end = ex.move(pose, 1, 0.0, distance + CLIMB_PAST)
+            if angle <= ex.MAX_CLIMB_ANGLE and grid.free_pose(*end, 1):
+                self.climbing = True
+                curvature, length = 0.0, distance + CLIMB_PAST
+                self.say(f"low edge {distance * 100:.0f} cm ahead, "
+                         f"{math.degrees(angle):.0f} deg off head on: will try to climb it")
+            else:  # cannot line up with it from here: go around for now
+                grid = ex.Grid(data, info.resolution, info.origin.position.x,
+                               info.origin.position.y, memory=self.memory + self.edges,
+                               start=pose)
+                result = ex.plan(grid, pose, goals)
+                if result is None:
+                    self.say("no way around the low edge")
+                    self.enter("done" if self.drive else "plan")
+                    return
+                steps, goal = result
+                direction, curvature, length = ex.next_step(steps)
         side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
         self.say(f"pose ({pose[0]:.2f}, {pose[1]:.2f}, {math.degrees(pose[2]):.0f} deg); "
                  f"{len(goals)} frontiers; goal ({goal[0]:.2f}, {goal[1]:.2f}) size {goal[2]}; "
@@ -199,7 +228,7 @@ class ExplorerNode(Node):
             self.enter("settle")
             return
         msg = Twist()
-        msg.linear.x = direction * SPEED
+        msg.linear.x = direction * (CLIMB_SPEED if self.climbing else SPEED)
         msg.angular.z = msg.linear.x * curvature
         self.cmd_pub.publish(msg)
 
@@ -212,7 +241,19 @@ class ExplorerNode(Node):
             return
         travelled = math.dist(start[:2], pose[:2])
         self.steps_done += 1
-        if ex.is_stuck(length, travelled, self.blocked):
+        failed = ex.is_stuck(length, travelled, self.blocked)
+        if self.climbing:
+            near = [e for e in self.edges if math.dist(e, where[:2]) < 0.35]
+            self.edges = [e for e in self.edges if e not in near]
+            failed = not ex.climbed(length, travelled, self.blocked)
+            if failed:
+                self.memory.extend(near)
+                self.say("climb failed: the edge is now an obstacle")
+            else:
+                self.crossed.extend(near)
+                self.say("climbed over the low edge")
+            self.climbing = False
+        if failed:
             self.stuck_count += 1
             self.memory.append(ex.obstacle_from_stuck(where, direction))
             self.say(f"STUCK ({self.stuck_count}/{MAX_STUCK}): commanded {length * 100:.0f} cm, "
@@ -233,7 +274,7 @@ class ExplorerNode(Node):
         elif self.steps_done >= self.max_steps:
             self.say(f"finished {self.max_steps} steps")
             self.enter("done")
-        elif ex.is_stuck(length, travelled, self.blocked):
+        elif failed:
             self.start_step(-direction, 0.0, ex.ARC)  # back out the way it came
         else:
             self.enter("plan")
@@ -280,8 +321,11 @@ def main(args=None):
     node = ExplorerNode()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
+    except (KeyboardInterrupt, ExternalShutdownException, SystemExit):
         pass
+    except Exception:
+        if rclpy.ok():  # publishing while shutting down is not an error
+            raise
     finally:
         if rclpy.ok():
             node.stop_robot()

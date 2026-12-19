@@ -174,6 +174,31 @@ def next_step(steps, max_length=0.24):
     return direction, curvature, length
 
 
+MAX_CLIMB_ANGLE = math.radians(35)  # wheels hitting a step obliquely slide along it
+
+
+def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
+    """Low edge in the robot's lane: (distance, approach angle) or None.
+
+    The angle is between the heading and the edge normal; 0 means head on.
+    """
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    local = [((x - pose[0]) * c + (y - pose[1]) * s, -(x - pose[0]) * s + (y - pose[1]) * c)
+             for x, y in edges]
+    near = [p for p in local if 0.05 < p[0] < reach and abs(p[1]) < half_width]
+    if len(near) < 2:
+        return None
+    pts = np.array(near)
+    axis = np.linalg.svd(pts - pts.mean(axis=0))[2][0]  # direction along the edge
+    angle = math.asin(min(1.0, abs(float(axis[0]))))
+    return float(pts[:, 0].min()), angle
+
+
+def climbed(expected, measured, blocked_by_base):
+    """A climb worked if the robot covered most of the distance."""
+    return not blocked_by_base and measured >= 0.6 * expected
+
+
 def is_stuck(expected, measured, blocked_by_base):
     """The robot was told to move and did not. A base_node veto is not 'stuck'."""
     return not blocked_by_base and expected > 0.05 and measured < 0.02
