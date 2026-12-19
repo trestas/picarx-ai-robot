@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""The only owner of the Picarx hardware.
+
+/cmd_vel drives the robot for at most `timeout` seconds per message. The node can
+veto a motion (lidar, sonar, floor sensors) but never maneuvers on its own.
+Run with `-p dry_run:=true` to read sensors and log decisions without motion.
+"""
+import math
+import sys
+import time
+from pathlib import Path
+
+HOME = Path("/home/arvydas")
+for p in (HOME / "03_picarx_base_hw/.venv/lib/python3.12/site-packages",
+          HOME / "vendor/picar-x", HOME / "vendor/robot-hat"):
+    sys.path.append(str(p))
+
+import rclpy
+from geometry_msgs.msg import Twist
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu, LaserScan
+from std_msgs.msg import String
+from picarx import Picarx
+
+from picarx_control.motion import drive_command, scan_points, veto
+
+
+class BaseNode(Node):
+    def __init__(self):
+        super().__init__("base_node")
+        self.dry_run = self.declare_parameter("dry_run", False).value
+        self.timeout = self.declare_parameter("timeout", 0.5).value
+        self.trim = self.declare_parameter("trim_deg", 5.5).value
+
+        self.stop_front = self.declare_parameter("stop_front", 0.28).value
+        self.px = Picarx()
+        self.px.stop()
+        self.px.set_dir_servo_angle(self.trim)
+        self.imu = None
+        try:
+            import adafruit_bno055
+            import board
+            import busio
+            self.imu = adafruit_bno055.BNO055_I2C(busio.I2C(board.SCL, board.SDA))
+        except Exception as e:
+            self.get_logger().error(f"IMU unavailable: {e}")
+
+        self.points, self.scan_time = None, 0.0
+        self.cmd, self.cmd_time = (0, 0.0), 0.0
+        self.last_status = None
+
+        self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
+        self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
+        self.imu_pub = self.create_publisher(Imu, "/imu", 10)
+        self.status_pub = self.create_publisher(String, "/base/status", 10)
+        self.create_timer(0.05, self.control)
+        self.create_timer(0.05, self.publish_imu)
+        self.get_logger().info(f"base_node started (dry_run={self.dry_run})")
+
+    def on_cmd(self, msg):
+        self.cmd = drive_command(msg.linear.x, msg.angular.z, trim_deg=self.trim)
+        self.cmd_time = time.monotonic()
+
+    def on_scan(self, msg):
+        self.points = scan_points(msg.ranges, msg.angle_min, msg.angle_increment)
+        self.scan_time = time.monotonic()
+
+    def control(self):
+        now = time.monotonic()
+        speed, servo = self.cmd
+        if now - self.cmd_time > self.timeout:
+            speed, status = 0, "idle"
+        elif speed == 0:
+            status = "stop"
+        else:
+            try:
+                sonar = self.px.get_distance() if speed > 0 else None
+                gray = self.px.get_grayscale_data()
+                reason = veto(speed, self.points, now - self.scan_time, sonar, gray,
+                              stop_front=self.stop_front)
+            except Exception as e:
+                reason = f"sensor error: {e}"
+            status = f"blocked: {reason}" if reason else f"drive speed={speed} servo={servo:.0f}"
+            if reason:
+                speed = 0
+
+        if not self.dry_run:
+            if speed == 0:
+                self.px.stop()
+            else:
+                self.px.set_dir_servo_angle(servo)
+                (self.px.forward if speed > 0 else self.px.backward)(abs(speed))
+
+        self.status_pub.publish(String(data=status))
+        if status != self.last_status:
+            self.get_logger().info(status)
+            self.last_status = status
+
+    def publish_imu(self):
+        if self.imu is None:
+            return
+        try:
+            q, g, a = self.imu.quaternion, self.imu.gyro, self.imu.acceleration
+        except OSError:
+            return
+        if None in (*q, *g, *a) or abs(math.hypot(*q) - 1.0) > 0.05:
+            return
+        msg = Imu()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = "imu_link"
+        o = msg.orientation
+        o.w, o.x, o.y, o.z = (float(v) for v in q)
+        w = msg.angular_velocity
+        w.x, w.y, w.z = (float(v) for v in g)  # library already returns rad/s
+        acc = msg.linear_acceleration
+        acc.x, acc.y, acc.z = (float(v) for v in a)
+        self.imu_pub.publish(msg)
+
+    def stop_hardware(self):
+        self.px.stop()
+        self.px.set_dir_servo_angle(0)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = BaseNode()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        if node is not None:
+            node.stop_hardware()  # also reached on SIGINT and SIGTERM
+            node.destroy_node()
+        rclpy.try_shutdown()

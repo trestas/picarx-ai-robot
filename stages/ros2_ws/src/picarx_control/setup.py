@@ -30,6 +30,8 @@ setup(
             'imu_node = picarx_control.imu_node:main',
             'cmd_vel_bridge_node = picarx_control.cmd_vel_bridge_node:main',
             'wheel_odometry_node = picarx_control.wheel_odometry_node:main',
+            'base_node = picarx_control.base_node:main',
+            'lidar_odom_node = picarx_control.lidar_odom_node:main',
         ],
     },
 )
