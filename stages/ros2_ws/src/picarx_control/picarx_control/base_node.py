@@ -38,6 +38,8 @@ class BaseNode(Node):
         self.px = Picarx()
         self.px.stop()
         self.px.set_dir_servo_angle(self.trim)
+        self.px.set_cam_pan_angle(0)    # stepedge.py assumes this camera pose
+        self.px.set_cam_tilt_angle(-5)
         self.imu = None
         try:
             import adafruit_bno055

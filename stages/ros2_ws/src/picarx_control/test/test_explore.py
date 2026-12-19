@@ -1,0 +1,83 @@
+import math
+
+import numpy as np
+
+from picarx_control import explore as e
+
+
+def room(open_right=True):
+    """3 x 2 m known room; the right side opens into unknown space."""
+    data = np.zeros((40, 60), dtype=int)
+    data[0, :] = data[-1, :] = data[:, 0] = 100
+    data[:, -1] = 100
+    if open_right:
+        data[1:-1, 50:] = -1
+    return data
+
+
+def grid(data, **kw):
+    return e.Grid(data, 0.05, 0.0, 0.0, **kw)
+
+
+def run(path_grid, start, steps):
+    for d, k, end in steps:
+        assert path_grid.free_pose(*end, d)
+    return steps[-1][2]
+
+
+def test_finds_the_frontier():
+    found = e.frontiers(grid(room()))
+    assert len(found) == 1
+    assert math.isclose(found[0][0], 2.475, abs_tol=0.03)
+    assert e.frontiers(grid(room(open_right=False))) == []
+
+
+def test_plan_reaches_the_frontier_going_forward():
+    g = grid(room())
+    goals = e.frontiers(g)
+    steps, goal = e.plan(g, (0.6, 1.0, 0.0), goals)
+    end = run(g, (0.6, 1.0, 0.0), steps)
+    assert math.hypot(end[0] - goal[0], end[1] - goal[1]) <= 0.35
+    assert steps[0][0] == 1
+
+
+def test_plan_turns_around_when_facing_away():
+    g = grid(room())
+    start = (0.9, 1.0, math.pi)
+    steps, goal = e.plan(g, start, e.frontiers(g))
+    end = run(g, start, steps)
+    assert math.hypot(end[0] - goal[0], end[1] - goal[1]) <= 0.35
+    assert sum(d < 0 for d, _, _ in steps) < len(steps) / 2  # mostly drives forward
+
+
+def test_no_path_through_a_wall():
+    data = room()
+    data[:, 30] = 100
+    g = grid(data)
+    assert e.plan(g, (0.6, 1.0, 0.0), e.frontiers(g)) is None
+
+
+def test_remembered_obstacle_is_avoided():
+    start = (0.6, 1.0, 0.0)
+    g = grid(room(), memory=[(1.3, 1.0)])
+    steps, _ = e.plan(g, start, e.frontiers(g))
+    assert all(math.hypot(x - 1.3, y - 1.0) > 0.11 for _, _, (x, y, _) in steps)
+    assert any(k != 0 for _, k, _ in steps)
+
+
+def test_arc_direction_in_reverse():
+    x, y, yaw = e.move((0, 0, 0), -1, 1 / 0.35, 0.12)
+    assert x < 0 and yaw < 0        # reversing on a left-curving arc turns clockwise
+
+
+def test_next_step_stops_at_direction_change():
+    steps = [(1, 0.0, None), (-1, 0.0, None)]
+    assert e.next_step(steps) == (1, 0.0, e.ARC)
+
+
+def test_stuck_detection():
+    assert e.is_stuck(0.2, 0.005, False)
+    assert not e.is_stuck(0.2, 0.15, False)
+    assert not e.is_stuck(0.2, 0.0, True)
+    x, y = e.obstacle_from_stuck((1.0, 1.0, math.pi), 1)
+    assert x < 1.0 and math.isclose(y, 1.0, abs_tol=1e-9)

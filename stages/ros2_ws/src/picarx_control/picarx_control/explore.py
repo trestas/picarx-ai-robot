@@ -1,0 +1,185 @@
+"""Exploration decisions: frontiers, arc planning, stuck detection. No ROS imports."""
+import heapq
+import math
+
+import numpy as np
+
+TURN_RADIUS = 0.35
+ARC = 0.12                  # length of one planner motion, m
+BODY_RADIUS = 0.11
+# circles along the robot axis that must stay clear (x offsets, m)
+BODY = (0.0, 0.10)
+# base_node vetoes obstacles closer than 0.28 m ahead / 0.25 m behind: plan outside that
+AHEAD, BEHIND = (0.22, 0.26, 0.30), (-0.19, -0.23, -0.27)
+HEADINGS = 24
+REVERSE_COST = 3.0         # nothing watches the floor behind
+SWITCH_COST = 0.15
+
+
+class Grid:
+    """Occupancy grid. data[row, col]: -1 unknown, 0..100 occupancy."""
+
+    def __init__(self, data, resolution, origin_x, origin_y, memory=(), start=None):
+        self.res, self.ox, self.oy = resolution, origin_x, origin_y
+        self.data = np.array(data, dtype=np.int16)
+        occupied = self.data > 50
+        for x, y in memory:  # obstacles the lidar cannot see
+            self._disc(occupied, x, y, 0.08, True)
+        self.occupied = occupied
+        blocked = self._inflate(occupied, BODY_RADIUS)
+        unknown = self.data < 0
+        if start is not None:  # the floor under the robot is often not mapped yet
+            self._disc(unknown, start[0], start[1], 0.25, False)
+        self.blocked = blocked | unknown
+
+    def cell(self, x, y):
+        return int(math.floor((y - self.oy) / self.res)), int(math.floor((x - self.ox) / self.res))
+
+    def world(self, row, col):
+        return self.ox + (col + 0.5) * self.res, self.oy + (row + 0.5) * self.res
+
+    def inside(self, row, col):
+        return 0 <= row < self.data.shape[0] and 0 <= col < self.data.shape[1]
+
+    def _disc(self, mask, x, y, radius, value):
+        r0, c0 = self.cell(x, y)
+        n = int(math.ceil(radius / self.res))
+        for dr in range(-n, n + 1):
+            for dc in range(-n, n + 1):
+                if dr * dr + dc * dc <= n * n and self.inside(r0 + dr, c0 + dc):
+                    mask[r0 + dr, c0 + dc] = value
+
+    def _inflate(self, mask, radius):
+        n = int(round(radius / self.res))
+        rows, cols = mask.shape
+        padded = np.pad(mask, n)
+        out = np.zeros_like(mask)
+        for dr in range(-n, n + 1):
+            for dc in range(-n, n + 1):
+                if dr * dr + dc * dc <= n * n:
+                    out |= padded[n + dr:n + dr + rows, n + dc:n + dc + cols]
+        return out
+
+    def free_pose(self, x, y, yaw, direction):
+        c, s = math.cos(yaw), math.sin(yaw)
+        for offset in BODY:
+            row, col = self.cell(x + offset * c, y + offset * s)
+            if not self.inside(row, col) or self.blocked[row, col]:
+                return False
+        for reach in AHEAD if direction > 0 else BEHIND:
+            row, col = self.cell(x + reach * c, y + reach * s)
+            if self.inside(row, col) and self.occupied[row, col]:
+                return False
+        return True
+
+
+def frontiers(grid, min_cells=8):
+    """Clusters of free cells that touch unknown space: [(x, y, size)], largest first."""
+    free = (grid.data >= 0) & (grid.data <= 50)
+    unknown = np.pad(grid.data < 0, 1)
+    near = unknown[:-2, 1:-1] | unknown[2:, 1:-1] | unknown[1:-1, :-2] | unknown[1:-1, 2:]
+    cells = set(zip(*np.nonzero(free & near)))
+    clusters = []
+    while cells:
+        stack = [cells.pop()]
+        group = []
+        while stack:
+            r, c = stack.pop()
+            group.append((r, c))
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    if (r + dr, c + dc) in cells:
+                        cells.remove((r + dr, c + dc))
+                        stack.append((r + dr, c + dc))
+        if len(group) >= min_cells:
+            pts = np.array(group)
+            mean = pts.mean(axis=0)
+            # a real member cell, so a curved frontier does not yield a point in a wall
+            r, c = pts[((pts - mean) ** 2).sum(axis=1).argmin()]
+            clusters.append((*grid.world(r, c), len(group)))
+    return sorted(clusters, key=lambda k: -k[2])
+
+
+def move(pose, direction, curvature, length):
+    """Pose after driving `length` m along an arc (direction -1 is reverse)."""
+    x, y, yaw = pose
+    s = direction * length
+    if curvature == 0:
+        return x + s * math.cos(yaw), y + s * math.sin(yaw), yaw
+    end = yaw + s * curvature
+    return (x + (math.sin(end) - math.sin(yaw)) / curvature,
+            y - (math.cos(end) - math.cos(yaw)) / curvature,
+            math.atan2(math.sin(end), math.cos(end)))
+
+
+def plan(grid, start, goals, reach=0.35, max_expansions=15000):
+    """Arc path to the best frontier. goals: [(x, y, size)].
+
+    Returns (steps, goal) where steps = [(direction, curvature, end_pose)], or None.
+    """
+    if not goals:
+        return None
+    targets = np.array([(g[0], g[1]) for g in goals])
+    bonus = [min(g[2], 40) * 0.02 for g in goals]  # prefer large frontiers
+    best_bonus = max(bonus)
+
+    def remaining(x, y):
+        return max(0.0, float(np.hypot(targets[:, 0] - x, targets[:, 1] - y).min()) - reach)
+
+    def key(pose, direction):
+        row, col = grid.cell(pose[0], pose[1])
+        return row, col, int(round(pose[2] / (2 * math.pi / HEADINGS))) % HEADINGS, direction
+
+    motions = [(d, k) for d in (1, -1) for k in (0.0, 1 / TURN_RADIUS, -1 / TURN_RADIUS)]
+    queue = [(remaining(*start[:2]), 0, 0.0, start, 0, ())]
+    seen, best, counter = set(), None, 0
+    while queue and counter < max_expansions * len(motions):
+        estimate, _, cost, pose, direction, path = heapq.heappop(queue)
+        if best is not None and estimate - best_bonus >= best[0]:
+            break
+        k = key(pose, direction)
+        if k in seen:
+            continue
+        seen.add(k)
+        if len(seen) > max_expansions:
+            break
+        if path:  # a goal already in reach without moving teaches us nothing
+            distance = np.hypot(targets[:, 0] - pose[0], targets[:, 1] - pose[1])
+            for i in np.nonzero(distance <= reach)[0]:
+                score = cost - bonus[i]
+                if best is None or score < best[0]:
+                    best = (score, path, goals[i])
+        for d, curvature in motions:
+            middle = move(pose, d, curvature, ARC / 2)
+            end = move(pose, d, curvature, ARC)
+            if not (grid.free_pose(*middle, d) and grid.free_pose(*end, d)):
+                continue
+            step = ARC * (REVERSE_COST if d < 0 else 1.0) * (1.05 if curvature else 1.0)
+            if direction and d != direction:
+                step += SWITCH_COST
+            counter += 1
+            heapq.heappush(queue, (cost + step + remaining(*end[:2]), counter, cost + step,
+                                   end, d, path + ((d, curvature, end),)))
+    return None if best is None else (list(best[1]), best[2])
+
+
+def next_step(steps, max_length=0.24):
+    """First motion to execute: (direction, curvature, length)."""
+    direction, curvature, _ = steps[0]
+    length = 0.0
+    for d, k, _ in steps:
+        if d != direction or k != curvature or length + ARC > max_length + 1e-9:
+            break
+        length += ARC
+    return direction, curvature, length
+
+
+def is_stuck(expected, measured, blocked_by_base):
+    """The robot was told to move and did not. A base_node veto is not 'stuck'."""
+    return not blocked_by_base and expected > 0.05 and measured < 0.02
+
+
+def obstacle_from_stuck(pose, direction):
+    """Where to remember the invisible obstacle: just past the front or back."""
+    reach = 0.22 if direction > 0 else -0.20
+    return pose[0] + reach * math.cos(pose[2]), pose[1] + reach * math.sin(pose[2])

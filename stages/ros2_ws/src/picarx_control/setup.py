@@ -32,6 +32,7 @@ setup(
             'wheel_odometry_node = picarx_control.wheel_odometry_node:main',
             'base_node = picarx_control.base_node:main',
             'lidar_odom_node = picarx_control.lidar_odom_node:main',
+            'explorer_node = picarx_control.explorer_node:main',
         ],
     },
 )

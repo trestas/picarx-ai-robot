@@ -1,7 +1,9 @@
 # Tyrinėjimo sistema iš naujo
 
-Pagrįsta rankiniu roboto bandymu (2026-12-19). Algoritmas dar **neįgyvendintas ir neišbandytas**.
-Išbandytas tik rankinis įrankis [`robot_runtime/manual/probe.py`](../../robot_runtime/manual/probe.py).
+Pagrįsta rankiniu roboto bandymu (2026-12-19). Algoritmas įgyvendintas
+[`explore.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/explore.py) ir
+[`explorer_node.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/explorer_node.py); išbandytas
+planavimas ir užstrigimo atpažinimas su išjungtais varikliais. **Važiuojant dar neišbandytas.**
 
 ## 1. Išmatuota
 
