@@ -6,3 +6,8 @@ build/
 install/
 log/
 __pycache__/
+
+# third-party sources, secrets, local backups
+stages/camera_stack/
+*.env
+*.local-old

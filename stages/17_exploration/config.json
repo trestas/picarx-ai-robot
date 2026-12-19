@@ -1,0 +1,55 @@
+{
+  "stage": 17,
+  "name": "exploration_mode",
+  "status": "completed",
+  "middleware": "rmw_cyclonedds_cpp",
+  "components": [
+    "slam_toolbox",
+    "nav2_bringup",
+    "robot_localization",
+    "wheel_odometry_node",
+    "cmd_vel_bridge_node",
+    "sllidar_node",
+    "exploration_node"
+  ],
+  "launch_scripts": [
+    "/home/arvydas/robot_runtime/scripts/start_exploration_mode.sh",
+    "/home/arvydas/robot_runtime/scripts/stop_exploration_mode.sh"
+  ],
+  "main_node": "/home/arvydas/picarx-ai-robot/stages/17_exploration/src/exploration_node.py",
+  "input_topics": [
+    "/map",
+    "/scan",
+    "/odometry/filtered"
+  ],
+  "output_interfaces": [
+    "/navigate_to_pose",
+    "/cmd_vel_nav",
+    "/cmd_drive"
+  ],
+  "tf_chain": [
+    "map->odom",
+    "odom->base_link",
+    "base_link->laser"
+  ],
+  "achievements": [
+    "Single-command exploration mode startup created",
+    "Single-command exploration mode shutdown created",
+    "SLAM mapping confirmed",
+    "Nav2 stack confirmed",
+    "EKF odometry fusion confirmed",
+    "Wheel odometry confirmed",
+    "cmd_vel bridge confirmed",
+    "Frontier/corridor exploration implemented",
+    "LiDAR-based open direction fallback implemented",
+    "Blacklist and visited-goal logic implemented",
+    "Heading lock behavior implemented",
+    "Duplicate EKF startup issue fixed"
+  ],
+  "known_limitations": [
+    "Corridor and room-entry exploration behavior still needs improvement",
+    "Steering behavior needs further smoothing",
+    "Higher-level navigation policy is not final"
+  ],
+  "next_stage": 18
+}
