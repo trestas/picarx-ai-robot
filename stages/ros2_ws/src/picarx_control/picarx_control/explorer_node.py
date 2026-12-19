@@ -46,6 +46,7 @@ class ExplorerNode(Node):
         self.target_edge = []
         self.route = None  # (remaining steps, goal) of the path being followed
         self.last_direction = 0
+        self.no_plan = 0  # planning failures in a row
 
         self.map = None
         self.memory, self.blacklist = [], []
@@ -126,7 +127,7 @@ class ExplorerNode(Node):
     def tick(self):
         now = time.monotonic()
         if self.phase == "plan":
-            if not self.drive and now - self.since < 3.0:
+            if (not self.drive or self.no_plan) and now - self.since < 3.0:
                 return
             self.plan_once()
         elif self.phase == "drive":
@@ -161,8 +162,12 @@ class ExplorerNode(Node):
         if result is None:
             self.save_image(grid, pose, goals, [])
             self.say(f"no reachable frontier ({len(goals)} frontiers, {took:.1f} s)")
-            self.enter("done" if self.drive else "plan")
+            self.no_plan += 1
+            self.last_direction = 0  # allow turning back on the next try
+            # the map and scan change a little while standing: try again before giving up
+            self.enter("done" if self.drive and self.no_plan >= 3 else "plan")
             return
+        self.no_plan = 0
         steps, goal = result
         direction, curvature, length = ex.next_step(steps)
         self.climbing = False

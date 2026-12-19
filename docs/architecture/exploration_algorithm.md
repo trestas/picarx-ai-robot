@@ -1,9 +1,10 @@
 # Tyrinėjimo sistema iš naujo
 
 Pagrįsta rankiniu roboto bandymu (2026-12-19). Algoritmas įgyvendintas
-[`explore.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/explore.py) ir
-[`explorer_node.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/explorer_node.py); išbandytas
-planavimas ir užstrigimo atpažinimas su išjungtais varikliais. **Važiuojant dar neišbandytas.**
+[`explore.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/explore.py),
+[`explorer_node.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/explorer_node.py) ir
+[`stepedge.py`](../../stages/ros2_ws/src/picarx_control/picarx_control/stepedge.py); išbandytas važiuojant
+trumpomis (iki 10 žingsnių) serijomis. Dabartinė elgsena aprašyta 4 skyriuje, likę darbai 5 skyriuje.
 
 ## 1. Išmatuota
 
@@ -37,56 +38,51 @@ Iš kodo ir konfigūracijos:
   `x y z yaw pitch roll`, todėl tai 180° *roll*, ne *yaw* (patikrinta robote `tf2_echo`/TF: yaw 0°, roll 180°).
   Nav2 kliūtis priekyje matė už roboto. Senesnių etapų TF posūkio išvis neturi. Teisinga: `--yaw 3.14159`.
 
-## 3. Nauja architektūra
+## 3. Architektūra
 
 1. **`base_node`**: vienintelis `Picarx` savininkas. Varikliai, vairas, ultragarsas, grindų jutikliai, IMU.
-   Komandos galioja ribotą laiką (watchdog). Gavęs SIGTERM ar SIGINT sustabdo variklius.
+   Komandos galioja 0,5 s (watchdog). Gavęs SIGTERM ar SIGINT sustabdo variklius.
 2. **`sllidar_node`**: `/scan`.
-3. **Odometrija**: lidaro scan matching (`rf2o_laser_odometry`) ir IMU posūkis per EKF.
-   Komandomis skaičiuojamos odometrijos nebelieka.
+3. **Odometrija**: `lidar_odom_node` (ICP scan matching, `/scan_odom`) ir IMU posūkis per EKF.
 4. **`slam_toolbox`**: žemėlapis.
-5. **`explorer_node`**: sprendimai ir planavimas. Saugos taisyklės tik dvi: `base_node` (avarinis
-   stabdymas) ir `explorer_node` (planas). Trečio, savarankiškai manevruojančio sluoksnio nėra.
+5. **`explorer_node`**: sprendimai ir planavimas. Saugos sluoksniai tik du: `base_node` (avarinis
+   stabdymas) ir planas. Trečio, savarankiškai manevruojančio sluoksnio nėra.
 
 ## 4. Algoritmas
 
-Ciklas „sustok, pažiūrėk, pajudėk“:
+Ciklas „sustok, pažiūrėk, pajudėk“ (be `drive:=true` mazgas tik planuoja):
 
 ```text
 kartoti:
-    sustoti; palaukti 3 naujų skenų
-    atnaujinti žemėlapį: lidaras + atminties kliūtys (žr. žemiau)
-    tikslai = frontier grupės, pasiekiamos išplėstame (0,16 m) žemėlapyje
-    jei tikslų nėra: baigti
-    tikslas = mažiausia kaina (kelio ilgis + posūkių ir atbulos eigos bauda - frontier dydis)
-    kelias = Hybrid A* su lankais (R = 0,35 m), pirmyn ir atgal
-    jei kelio nėra: tikslą į juodąjį sąrašą; tęsti
-    žingsnis = pirmi 15–25 cm kelio
-    vykdyti, stebint: koridorių (±0,11 m), ultragarsą, grindis
-    išmatuoti tikrą poslinkį scan matching
+    sustoti ir palaukti 2,5 s
+    nufotografuoti grindis; žemus kraštus, kurių lidaras nemato, įsiminti
+    tikslai = frontier grupės (bent 8 langeliai), išskyrus juodąjį sąrašą
+    draudžiamos kryptys = tos, kurias base_node dabar stabdytų pagal gyvą skeną
+    jei ankstesnis kelias dar tinka iš tikros padėties: laikytis jo
+    kitaip planuoti: lankai R = 0,45 m pirmyn ir atgal (iki 60 000 išplėtimų)
+    jei kelio nėra: bandyti dar; po 3 kartų iš eilės baigti
+    žingsnis = iki 24 cm kelio; atbulai stabdoma 4 cm anksčiau
+    išmatuoti poslinkį pagal odometriją
     jei tikėtasi >5 cm, o išmatuota <2 cm:            # užstrigo
-        įrašyti atminties kliūtį priešais (atbulai: už) roboto
-        atsitraukti tuo pačiu lanku 15 cm
+        įsiminti kliūtį priešais (atbulai: už) roboto ir atsitraukti
         po 3 kartų iš eilės: sustoti ir pranešti žmogui
+    jei tikslas per 10 žingsnių nepriartėja: į juodąjį sąrašą
 ```
 
-**Atminties kliūtys** yra tai, ko lidaras nemato: slenksčiai, laidai, žemi daiktai. Jos lieka
-žemėlapyje visai sesijai ir saugomos kartu su juo.
+Kaina: atbula eiga 3 kartus brangesnė, baudžiamas krypties keitimas, ypač pirmu naujo plano judesiu.
+
+**Žemi kraštai.** Jei kraštas priešais ir nukrypimas nuo statmenos krypties iki 35°, robotas važiuoja
+į jį PWM 25 ir 28 cm už jo. Nuvažiavus mažiau nei 90 % kelio, kraštas laikomas kliūtimi.
 
 **Saugos ribos:** priekis 0,28 m nuo lidaro, galas 0,25 m, ultragarsas 15 cm,
-grindys: bet kuris rodmuo <200 (sugadintus skaitymus praleisti). Ribą 200 ir reakciją į tikrą
-kraštą dar reikia patikrinti; kol nepatikrinta, prie laiptų roboto neleisti.
+grindys: bet kuris rodmuo <200 (sugadinti skaitymai praleidžiami). Reakcija į tikrą kraštą
+neišbandyta, todėl prie laiptų roboto neleisti.
 
-**Kamera:** pradžioje tik nuotrauka užstrigus, diagnostikai. Žemų kliūčių atpažinimas iš vaizdo
-būtų kitas etapas.
+## 5. Likę darbai
 
-## 5. Įgyvendinimo eilė
-
-1. `base_node` su watchdog ir tvarkingu stabdymu.
-2. Scan matching odometrija; patikrinti rankiniu važiavimu.
-3. Vairo nuokrypio ir posūkio spindulio kalibravimas.
-4. `explorer_node` su užstrigimo atpažinimu; pirma be variklių, tik planas.
-5. Bandymas kambaryje, stebint žmogui.
-
-Vietoj savo planuotojo galima Nav2 `SmacPlannerHybrid` su `RegulatedPurePursuit` (atbula eiga
-įjungta, be `Spin`). Tada `explorer_node` lieka tik tikslų parinkimas ir užstrigimo atpažinimas.
+- Sukalibruoti kameros atstumą iki žemo krašto pagal rulete išmatuotus taškus.
+- Išbandyti `explorer_node` slenksčio įveikimą važiuojant. Be rampos (lapo) robotas slenksčio
+  neperlipo.
+- Patikrinti kamerą prietemoje: vaizdas tada per tamsus kraštams atpažinti.
+- Ilgesni bandymai kambaryje, stebint žmogui.
+- Atminties kliūtis ir juodąjį sąrašą išsaugoti kartu su žemėlapiu (dabar dingsta baigus darbą).

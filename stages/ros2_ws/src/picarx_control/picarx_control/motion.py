@@ -32,7 +32,7 @@ def is_cliff(gray, threshold=CLIFF_RAW):
     return list(gray) != ADC_GARBAGE and min(gray) < threshold
 
 
-def drive_command(v, w, wheelbase=0.17, trim_deg=5.5, max_steer=30.0,
+def drive_command(v, w, wheelbase=0.17, trim_deg=5.5, max_steer=24.0,
                   pwm_per_mps=125.0, min_pwm=12, max_pwm=25):
     """Twist (v m/s, w rad/s) -> (signed motor speed, servo angle; positive = right).
 

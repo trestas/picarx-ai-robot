@@ -127,3 +127,14 @@ def test_plan_does_not_turn_back_without_need():
 def test_plan_respects_banned_first_direction():
     steps, _ = e.plan(open_floor(), (0, 0, 0), [(1.2, 0.0, 20)], banned=(1,))
     assert steps[0][0] == -1
+
+
+def test_distance_field_goes_around_walls():
+    data = [[0] * 100 for _ in range(100)]
+    for row in range(20, 100):
+        data[row][60] = 100  # wall at x = 0.5 with a gap below y = -1.5
+    grid = e.Grid(data, 0.05, -2.5, -2.5)
+    field = e.distance_field(grid, [(1.0, 0.0, 20)], 0.35)
+    row, col = grid.cell(0.0, 0.0)
+    assert field[row][col] > 2.5  # 1 m in a straight line
+    assert e.plan(grid, (0.0, 0.0, -math.pi / 2), [(1.0, 0.0, 20)], max_expansions=5000)

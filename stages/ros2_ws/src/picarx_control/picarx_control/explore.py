@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-TURN_RADIUS = 0.35
+TURN_RADIUS = 0.45          # gentle arcs: the front wheels stick at larger steering angles
 ARC = 0.12                  # length of one planner motion, m
 BODY_RADIUS = 0.11
 # circles along the robot axis that must stay clear (x offsets, m)
@@ -113,6 +113,39 @@ def move(pose, direction, curvature, length):
             math.atan2(math.sin(end), math.cos(end)))
 
 
+def distance_field(grid, goals, reach):
+    """Driving distance from every free cell to the nearest goal, around walls (m).
+
+    Guides the search: a straight-line estimate leads it into dead ends behind
+    walls until it runs out of expansions.
+    """
+    blocked = grid.blocked.tolist()
+    rows, cols = grid.blocked.shape
+    field = [[math.inf] * cols for _ in range(rows)]
+    n = int(reach / grid.res)
+    queue = []
+    for gx, gy, _ in goals:
+        r0, c0 = grid.cell(gx, gy)
+        for r in range(max(0, r0 - n), min(rows, r0 + n + 1)):
+            for c in range(max(0, c0 - n), min(cols, c0 + n + 1)):
+                if not blocked[r][c] and (r - r0) ** 2 + (c - c0) ** 2 <= n * n:
+                    field[r][c] = 0.0
+                    queue.append((0.0, r, c))
+    heapq.heapify(queue)
+    moves = [(dr, dc, grid.res * math.hypot(dr, dc))
+             for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc]
+    while queue:
+        d, r, c = heapq.heappop(queue)
+        if d > field[r][c]:
+            continue
+        for dr, dc, step in moves:
+            a, b = r + dr, c + dc
+            if 0 <= a < rows and 0 <= b < cols and not blocked[a][b] and d + step < field[a][b]:
+                field[a][b] = d + step
+                heapq.heappush(queue, (d + step, a, b))
+    return field
+
+
 def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()):
     """Arc path to the best frontier. goals: [(x, y, size)].
 
@@ -126,8 +159,11 @@ def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()
     bonus = [min(g[2], 40) * 0.02 for g in goals]  # prefer large frontiers
     best_bonus = max(bonus)
 
+    field = distance_field(grid, goals, reach)
+
     def remaining(x, y):
-        return max(0.0, float(np.hypot(targets[:, 0] - x, targets[:, 1] - y).min()) - reach)
+        row, col = grid.cell(x, y)
+        return field[row][col] if grid.inside(row, col) else math.inf
 
     def key(pose, direction):
         row, col = grid.cell(pose[0], pose[1])
@@ -158,6 +194,8 @@ def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()
             middle = move(pose, d, curvature, ARC / 2)
             end = move(pose, d, curvature, ARC)
             if not (grid.free_pose(*middle, d) and grid.free_pose(*end, d)):
+                continue
+            if remaining(*end[:2]) == math.inf:  # no goal can be reached from there
                 continue
             step = ARC * (REVERSE_COST if d < 0 else 1.0) * (1.05 if curvature else 1.0)
             if direction and d != direction:
