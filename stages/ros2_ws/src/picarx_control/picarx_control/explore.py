@@ -163,6 +163,31 @@ def plan(grid, start, goals, reach=0.35, max_expansions=15000):
     return None if best is None else (list(best[1]), best[2])
 
 
+def follow(grid, pose, route, goals, reach=0.55):
+    """Keep to the earlier path while it still works from where the robot really is.
+
+    route: (remaining steps, goal) as returned by plan. Returns the same, with the
+    path re-simulated from `pose`, or None when a new plan is needed. Replanning
+    after every step instead makes the robot dither back and forth.
+    """
+    if route is None or not route[0]:
+        return None
+    steps, old = route
+    goal = next((g for g in goals if math.hypot(g[0] - old[0], g[1] - old[1]) <= 0.3), None)
+    if goal is None:  # that frontier has been mapped
+        return None
+    replay = []
+    for direction, curvature, _ in steps:
+        middle = move(pose, direction, curvature, ARC / 2)
+        pose = move(pose, direction, curvature, ARC)
+        if not (grid.free_pose(*middle, direction) and grid.free_pose(*pose, direction)):
+            return None
+        replay.append((direction, curvature, pose))
+    if math.hypot(goal[0] - pose[0], goal[1] - pose[1]) > reach:
+        return None  # drifted too far from the plan
+    return replay, goal
+
+
 def next_step(steps, max_length=0.24):
     """First motion to execute: (direction, curvature, length)."""
     direction, curvature, _ = steps[0]
@@ -195,8 +220,8 @@ def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
 
 
 def climbed(expected, measured, blocked_by_base):
-    """A climb worked if the robot covered most of the distance."""
-    return not blocked_by_base and measured >= 0.6 * expected
+    """A climb worked if the robot did not stall short of the planned distance."""
+    return not blocked_by_base and measured >= 0.9 * expected
 
 
 def is_stuck(expected, measured, blocked_by_base):

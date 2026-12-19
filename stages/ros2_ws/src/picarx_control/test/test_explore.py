@@ -93,6 +93,26 @@ def test_edge_ahead_distance_and_angle():
 
 
 def test_climb_judgement():
-    assert e.climbed(0.45, 0.40, False)
-    assert not e.climbed(0.45, 0.15, False)
+    assert e.climbed(0.45, 0.45, False)
+    assert not e.climbed(0.73, 0.435, False)  # measured on the robot: front wheels only
     assert not e.climbed(0.45, 0.45, True)
+
+
+def open_floor(memory=()):
+    return e.Grid([[0] * 100 for _ in range(100)], 0.05, -2.5, -2.5, memory=memory)
+
+
+def test_follow_keeps_the_path_from_the_real_pose():
+    forward = [(1, 0.0, (0, 0, 0))] * 8
+    goal = (1.2, 0.0, 20)
+    steps, kept = e.follow(open_floor(), (0.05, 0.02, 0.0), (forward, goal), [(1.25, 0.0, 18)])
+    assert len(steps) == 8 and all(d == 1 for d, _, _ in steps) and kept[0] == 1.25
+
+
+def test_follow_gives_up_when_the_plan_no_longer_fits():
+    route = ([(1, 0.0, (0, 0, 0))] * 8, (1.2, 0.0, 20))
+    goals = [(1.2, 0.0, 20)]
+    assert e.follow(open_floor(), (0, 0, 0), None, goals) is None
+    assert e.follow(open_floor(), (0, 0, 0), route, []) is None            # frontier mapped
+    assert e.follow(open_floor([(0.6, 0.0)]), (0, 0, 0), route, goals) is None  # blocked
+    assert e.follow(open_floor(), (0, 0, 1.0), route, goals) is None       # drifted

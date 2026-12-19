@@ -25,7 +25,7 @@ from picarx_control.motion import scan_points
 
 SPEED = 0.12        # commanded m/s; measured about the same
 CLIMB_SPEED = 0.20  # momentum to get the wheels over a threshold (PWM 25)
-CLIMB_PAST = 0.15   # drive this far beyond the edge
+CLIMB_PAST = 0.28   # beyond the edge: the rear wheels (wheelbase 17 cm) must cross too
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
 MAX_STUCK = 3
 
@@ -42,6 +42,8 @@ class ExplorerNode(Node):
         self.scan = None
         self.edges, self.crossed = [], []  # low edges to try; edges already driven over
         self.climbing = False
+        self.target_edge = []
+        self.route = None  # (remaining steps, goal) of the path being followed
 
         self.map = None
         self.memory, self.blacklist = [], []
@@ -146,7 +148,8 @@ class ExplorerNode(Node):
         goals = [g for g in ex.frontiers(grid)
                  if all(math.hypot(g[0] - x, g[1] - y) > 0.3 for x, y in self.blacklist)]
         started = time.monotonic()
-        result = ex.plan(grid, pose, goals)
+        result = ex.follow(grid, pose, self.route, goals) or ex.plan(grid, pose, goals)
+        self.route = result
         took = time.monotonic() - started
         if result is None:
             self.save_image(grid, pose, goals, [])
@@ -162,6 +165,8 @@ class ExplorerNode(Node):
             end = ex.move(pose, 1, 0.0, distance + CLIMB_PAST)
             if angle <= ex.MAX_CLIMB_ANGLE and grid.free_pose(*end, 1):
                 self.climbing = True
+                spot = ex.move(pose, 1, 0.0, distance)[:2]
+                self.target_edge = [e for e in self.edges if math.dist(e, spot) < 0.2]
                 curvature, length = 0.0, distance + CLIMB_PAST
                 self.say(f"low edge {distance * 100:.0f} cm ahead, "
                          f"{math.degrees(angle):.0f} deg off head on: will try to climb it")
@@ -174,7 +179,7 @@ class ExplorerNode(Node):
                     self.say("no way around the low edge")
                     self.enter("done" if self.drive else "plan")
                     return
-                steps, goal = result
+                steps, goal = self.route = result
                 direction, curvature, length = ex.next_step(steps)
         side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
         self.say(f"pose ({pose[0]:.2f}, {pose[1]:.2f}, {math.degrees(pose[2]):.0f} deg); "
@@ -205,7 +210,7 @@ class ExplorerNode(Node):
         if self.goal_tries < 10:
             return False
         self.blacklist.append((goal[0], goal[1]))
-        self.goal = None
+        self.goal = self.route = None
         self.say("frontier blacklisted: not getting closer")
         return True
 
@@ -242,8 +247,12 @@ class ExplorerNode(Node):
         travelled = math.dist(start[:2], pose[:2])
         self.steps_done += 1
         failed = ex.is_stuck(length, travelled, self.blocked)
+        if self.route:  # drop the motions just driven
+            self.route = self.route[0][round(length / ex.ARC):], self.route[1]
+        if self.climbing or failed or self.blocked:
+            self.route = None
         if self.climbing:
-            near = [e for e in self.edges if math.dist(e, where[:2]) < 0.35]
+            near = self.target_edge
             self.edges = [e for e in self.edges if e not in near]
             failed = not ex.climbed(length, travelled, self.blocked)
             if failed:
