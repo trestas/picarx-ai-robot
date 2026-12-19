@@ -116,3 +116,14 @@ def test_follow_gives_up_when_the_plan_no_longer_fits():
     assert e.follow(open_floor(), (0, 0, 0), route, []) is None            # frontier mapped
     assert e.follow(open_floor([(0.6, 0.0)]), (0, 0, 0), route, goals) is None  # blocked
     assert e.follow(open_floor(), (0, 0, 1.0), route, goals) is None       # drifted
+
+
+def test_plan_does_not_turn_back_without_need():
+    goals = [(0.0, 1.2, 20)]  # off to the side: both directions could start
+    steps, _ = e.plan(open_floor(), (0, 0, 0), goals, last=1)
+    assert steps[0][0] == 1
+
+
+def test_plan_respects_banned_first_direction():
+    steps, _ = e.plan(open_floor(), (0, 0, 0), [(1.2, 0.0, 20)], banned=(1,))
+    assert steps[0][0] == -1

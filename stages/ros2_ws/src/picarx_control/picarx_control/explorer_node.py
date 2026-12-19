@@ -21,11 +21,12 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from picarx_control import explore as ex
-from picarx_control.motion import scan_points
+from picarx_control.motion import clearance, scan_points
 
 SPEED = 0.12        # commanded m/s; measured about the same
 CLIMB_SPEED = 0.20  # momentum to get the wheels over a threshold (PWM 25)
 CLIMB_PAST = 0.28   # beyond the edge: the rear wheels (wheelbase 17 cm) must cross too
+REVERSE_COAST = 0.04  # reversing overshoots: measured 4-6 cm past the target
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
 MAX_STUCK = 3
 
@@ -44,6 +45,7 @@ class ExplorerNode(Node):
         self.climbing = False
         self.target_edge = []
         self.route = None  # (remaining steps, goal) of the path being followed
+        self.last_direction = 0
 
         self.map = None
         self.memory, self.blacklist = [], []
@@ -148,7 +150,12 @@ class ExplorerNode(Node):
         goals = [g for g in ex.frontiers(grid)
                  if all(math.hypot(g[0] - x, g[1] - y) > 0.3 for x, y in self.blacklist)]
         started = time.monotonic()
-        result = ex.follow(grid, pose, self.route, goals) or ex.plan(grid, pose, goals)
+        # what base_node would veto now; the map can miss what the live scan sees
+        banned = () if self.scan is None else tuple(
+            d for d, limit in ((1, 0.28), (-1, 0.25)) if clearance(self.scan, d) < limit)
+        result = ex.follow(grid, pose, self.route, goals)
+        if result is None or result[0][0][0] in banned:
+            result = ex.plan(grid, pose, goals, last=self.last_direction, banned=banned)
         self.route = result
         took = time.monotonic() - started
         if result is None:
@@ -174,7 +181,8 @@ class ExplorerNode(Node):
                 grid = ex.Grid(data, info.resolution, info.origin.position.x,
                                info.origin.position.y, memory=self.memory + self.edges,
                                start=pose)
-                result = ex.plan(grid, pose, goals)
+                result = ex.plan(grid, pose, goals, last=self.last_direction,
+                                 banned=banned)
                 if result is None:
                     self.say("no way around the low edge")
                     self.enter("done" if self.drive else "plan")
@@ -220,6 +228,7 @@ class ExplorerNode(Node):
             self.enter("plan")
             return
         self.step = (direction, curvature, length, start)
+        self.last_direction = direction
         self.blocked = False
         self.enter("drive")
 
@@ -227,7 +236,7 @@ class ExplorerNode(Node):
         direction, curvature, length, start = self.step
         pose = self.pose("odom")
         travelled = 0.0 if pose is None else math.dist(start[:2], pose[:2])
-        if (pose is None or self.blocked or travelled >= length
+        if (pose is None or self.blocked or travelled >= length - (REVERSE_COAST if direction < 0 else 0.0)
                 or now - self.since > length / SPEED + 0.8):
             self.stop_robot()
             self.enter("settle")

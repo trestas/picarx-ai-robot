@@ -14,6 +14,7 @@ AHEAD, BEHIND = (0.22, 0.26, 0.30), (-0.19, -0.23, -0.27)
 HEADINGS = 24
 REVERSE_COST = 3.0         # nothing watches the floor behind
 SWITCH_COST = 0.15
+TURN_BACK_COST = 0.6       # first motion opposes the step just driven: avoid dithering
 
 
 class Grid:
@@ -112,9 +113,11 @@ def move(pose, direction, curvature, length):
             math.atan2(math.sin(end), math.cos(end)))
 
 
-def plan(grid, start, goals, reach=0.35, max_expansions=15000):
+def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()):
     """Arc path to the best frontier. goals: [(x, y, size)].
 
+    last: direction of the step just driven (1, -1, or 0 for none).
+    banned: directions base_node would veto right now, not allowed as first motion.
     Returns (steps, goal) where steps = [(direction, curvature, end_pose)], or None.
     """
     if not goals:
@@ -150,6 +153,8 @@ def plan(grid, start, goals, reach=0.35, max_expansions=15000):
                 if best is None or score < best[0]:
                     best = (score, path, goals[i])
         for d, curvature in motions:
+            if not path and d in banned:
+                continue
             middle = move(pose, d, curvature, ARC / 2)
             end = move(pose, d, curvature, ARC)
             if not (grid.free_pose(*middle, d) and grid.free_pose(*end, d)):
@@ -157,6 +162,8 @@ def plan(grid, start, goals, reach=0.35, max_expansions=15000):
             step = ARC * (REVERSE_COST if d < 0 else 1.0) * (1.05 if curvature else 1.0)
             if direction and d != direction:
                 step += SWITCH_COST
+            if not path and last and d != last:
+                step += TURN_BACK_COST
             counter += 1
             heapq.heappush(queue, (cost + step + remaining(*end[:2]), counter, cost + step,
                                    end, d, path + ((d, curvature, end),)))
