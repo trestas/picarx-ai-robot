@@ -1,0 +1,56 @@
+Stage 17 – Exploration mode
+
+Status:
+completed
+
+Tikslas:
+- sukurti autonominio tyrinėjimo režimą PiCar-X robotui
+- naudoti SLAM, Nav2, EKF, wheel odometry, LiDAR ir exploration logic
+
+Naudoti mazgai:
+- slam_toolbox
+- nav2 stack
+- ekf_filter_node
+- wheel_odometry_node
+- cmd_vel_bridge_node
+- sllidar_node
+- exploration_node
+
+Pagrindiniai failai:
+- /home/arvydas/picarx-ai-robot/stages/17_exploration/src/exploration_node.py
+- /home/arvydas/robot_runtime/scripts/start_exploration_mode.sh
+- /home/arvydas/robot_runtime/scripts/stop_exploration_mode.sh
+- /home/arvydas/16_navigation/config/nav2_params.yaml
+- /home/arvydas/13_slam_toolbox/config/slam.yaml
+- /home/arvydas/12_robot_localization/config/ekf_imu.yaml
+
+Patvirtinta:
+- /map aktyvus
+- /scan aktyvus
+- /odometry/filtered aktyvus
+- /navigate_to_pose priima tikslus
+- TF map -> odom aktyvus
+- TF odom -> base_link aktyvus
+- TF base_link -> laser aktyvus
+- exploration_node siunčia tikslus į Nav2
+- robotas juda autonominio exploration režimu
+
+Sukurta:
+- vienos komandos exploration paleidimas
+- vienos komandos exploration sustabdymas
+- frontier/corridor exploration logika
+- LiDAR pagrįstas krypties pasirinkimas
+- blacklist logika nepavykusiems tikslams
+- visited goals logika
+- heading lock krypties išlaikymui
+
+Žinomi apribojimai:
+- reikia toliau gerinti roboto sprendimų logiką koridoriuose
+- reikia gerinti kambarių įėjimų aptikimą
+- reikia stabilizuoti vairo elgesį
+- Stage 18 turi tęsti aukštesnio lygio exploration/navigation behavior
+
+Išvada:
+- Stage 17 užbaigtas sėkmingai
+- robotas turi veikiantį autonominio tyrinėjimo režimą
+- toliau pereinama į Stage 18
