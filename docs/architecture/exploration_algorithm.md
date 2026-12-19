@@ -31,7 +31,9 @@ Iš kodo ir konfigūracijos:
 - `wheel_odometry_node` padėtį skaičiuoja iš komandų, todėl įstrigęs robotas „važiuoja toliau“.
 - Nav2 naudoja DWB ir `Spin`, t. y. tikisi posūkio vietoje, o PiCar-X to negali.
 - `cmd_vel_bridge_node` turi savo stabdymo ir atbulos eigos logiką, apie kurią planuotojas nežino.
-- Senesnių etapų TF lidarui nurodo 0° posūkį, tyrinėjimo skriptas 180°. Teisinga 180°.
+- **Lidaro TF buvo veidrodinis.** Tyrinėjimo skriptas rašė `0 0 0.12 0 0 3.14159`, o pozicinė eilė yra
+  `x y z yaw pitch roll`, todėl tai 180° *roll*, ne *yaw* (patikrinta robote `tf2_echo`/TF: yaw 0°, roll 180°).
+  Nav2 kliūtis priekyje matė už roboto. Senesnių etapų TF posūkio išvis neturi. Teisinga: `--yaw 3.14159`.
 
 ## 3. Nauja architektūra
 

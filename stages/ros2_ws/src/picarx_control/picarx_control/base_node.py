@@ -116,6 +116,11 @@ class BaseNode(Node):
         w.x, w.y, w.z = (float(v) for v in g)  # library already returns rad/s
         acc = msg.linear_acceleration
         acc.x, acc.y, acc.z = (float(v) for v in a)
+        # all-zero covariance would make the EKF treat these as exact
+        for i in (0, 4, 8):
+            msg.orientation_covariance[i] = 0.01
+            msg.angular_velocity_covariance[i] = 0.001
+            msg.linear_acceleration_covariance[i] = 0.1
         self.imu_pub.publish(msg)
 
     def stop_hardware(self):
