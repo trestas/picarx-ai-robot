@@ -248,6 +248,7 @@ def next_step(steps, max_length=0.24):
 
 
 MAX_CLIMB_ANGLE = math.radians(35)  # wheels hitting a step obliquely slide along it
+ALONG_ANGLE = math.radians(70)  # an edge this turned runs beside the robot, not across
 
 
 def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
@@ -264,6 +265,8 @@ def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
     pts = np.array(near)
     axis = np.linalg.svd(pts - pts.mean(axis=0))[2][0]  # direction along the edge
     angle = math.asin(min(1.0, abs(float(axis[0]))))
+    if angle > ALONG_ANGLE:
+        return None
     return float(pts[:, 0].min()), angle
 
 

@@ -138,3 +138,8 @@ def test_distance_field_goes_around_walls():
     row, col = grid.cell(0.0, 0.0)
     assert field[row][col] > 2.5  # 1 m in a straight line
     assert e.plan(grid, (0.0, 0.0, -math.pi / 2), [(1.0, 0.0, 20)], max_expansions=5000)
+
+
+def test_edge_running_alongside_is_ignored():
+    alongside = [(x / 100, 0.05) for x in range(10, 36, 5)]
+    assert e.edge_ahead((0, 0, 0), alongside) is None
