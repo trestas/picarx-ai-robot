@@ -180,3 +180,12 @@ def test_align_motion_turns_to_face_the_edge():
         turned = e.move((0, 0, 0), -1, curvature, length)[2]
         assert math.isclose(turned, angle, abs_tol=0.02)
         assert abs(e.edge_ahead((0, 0, turned), edge, reach=0.8, half_width=0.2)[1]) < 0.05
+
+
+def test_path_keeps_away_from_a_wall():
+    data = [[0] * 100 for _ in range(100)]
+    for col in range(100):
+        data[44][col] = 100  # wall along y = -0.28
+    grid = e.Grid(data, 0.05, -2.5, -2.5)
+    steps, _ = e.plan(grid, (-1.0, -0.12, 0.0), [(1.0, -0.12, 20)])
+    assert max(end[1] for _, _, end in steps) > -0.09

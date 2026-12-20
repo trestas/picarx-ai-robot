@@ -26,7 +26,10 @@ from picarx_control.motion import clearance, scan_points
 SPEED = 0.12        # commanded m/s; measured about the same
 CLIMB_SPEED = 0.20  # momentum to get the wheels over a threshold (PWM 25)
 CLIMB_PAST = 0.28   # beyond the edge: the rear wheels (wheelbase 17 cm) must cross too
-REVERSE_COAST = 0.04  # reversing overshoots: measured 4-6 cm past the target
+COAST = 0.04          # it rolls on after stopping: measured 3-7 cm past the target
+VETO_MEMORY = 8       # steps to remember what base_node stopped for
+EDGE_REACH = 0.60    # react to a low edge this far ahead, while there is room to line up
+CLIMB_FROM = 0.40    # start the climb only this close; until then approach in short steps
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
 MAX_STUCK = 3
 
@@ -57,6 +60,7 @@ class ExplorerNode(Node):
         self.step = None
         self.steps_done = self.stuck_count = 0
         self.last_veto = None  # where base_node last stopped a step
+        self.vetoed = []  # (map point, forget at this step): the lidar usually sees these
         self.blocked = False
         self.goal, self.goal_tries, self.goal_best = None, 0, math.inf
 
@@ -151,7 +155,7 @@ class ExplorerNode(Node):
         info = self.map.info
         data = [self.map.data[i * info.width:(i + 1) * info.width] for i in range(info.height)]
         grid = ex.Grid(data, info.resolution, info.origin.position.x, info.origin.position.y,
-                       memory=self.memory, start=pose)
+                       memory=self.obstacles(), start=pose)
         goals = [g for g in ex.frontiers(grid)
                  if all(math.hypot(g[0] - x, g[1] - y) > 0.3 for x, y in self.blacklist)]
         started = time.monotonic()
@@ -169,9 +173,17 @@ class ExplorerNode(Node):
             self.save_image(grid, pose, goals, [])
             self.say(f"no reachable frontier ({len(goals)} frontiers, {took:.1f} s)")
             self.no_plan += 1
+            self.vetoed = []  # temporary obstacles must not box the robot in
             self.last_direction = 0  # allow turning back on the next try
             if self.no_plan == 2:  # a wrongly remembered obstacle may be boxing us in
                 self.memory = [m for m in self.memory if math.dist(m, pose[:2]) > 0.45]
+            # too close to a wall for any planned move, but free behind: back away
+            if (self.drive and self.no_plan < 3 and self.scan is not None
+                    and clearance(self.scan, -1) > 0.45):
+                self.say("boxed in: backing away")
+                self.route = None
+                self.start_step(-1, 0.0, ex.ARC)
+                return
             # the map and scan change a little while standing: try again before giving up
             self.enter("done" if self.drive and self.no_plan >= 3 else "plan")
             return
@@ -179,7 +191,7 @@ class ExplorerNode(Node):
         steps, goal = result
         direction, curvature, length = self.next_step(steps)
         self.climbing = False
-        ahead = ex.edge_ahead(pose, self.edges, reach=max(0.40, length + 0.12)) if direction > 0 else None
+        ahead = ex.edge_ahead(pose, self.edges, reach=max(EDGE_REACH, length + 0.12)) if direction > 0 else None
         if ahead is not None:
             distance, angle = ahead
             end = ex.move(pose, 1, 0.0, distance + CLIMB_PAST)
@@ -193,7 +205,11 @@ class ExplorerNode(Node):
                 self.route = None
                 self.start_step(-1, *motion)
                 return
-            if abs(angle) <= ex.MAX_CLIMB_ANGLE and grid.free_pose(*end, 1):
+            facing = abs(angle) <= ex.MAX_CLIMB_ANGLE
+            if facing and distance > CLIMB_FROM and grid.free_pose(*ex.move(pose, 1, 0.0, ex.ARC), 1):
+                curvature, length = 0.0, ex.ARC
+                self.say(f"low edge {distance * 100:.0f} cm ahead: approaching")
+            elif facing and grid.free_pose(*end, 1):
                 self.climbing = True
                 self.align_tries = 0
                 spot = ex.move(pose, 1, 0.0, distance)[:2]
@@ -203,7 +219,7 @@ class ExplorerNode(Node):
             else:  # cannot line up with it from here: go around for now
                 self.align_tries = 0
                 grid = ex.Grid(data, info.resolution, info.origin.position.x,
-                               info.origin.position.y, memory=self.memory + self.edges,
+                               info.origin.position.y, memory=self.obstacles() + self.edges,
                                start=pose)
                 result = ex.plan(grid, pose, goals, last=self.last_direction,
                                  banned=banned)
@@ -241,6 +257,10 @@ class ExplorerNode(Node):
             return
         self.start_step(direction, curvature, length)
 
+    def obstacles(self):
+        """What the planner must avoid besides the map."""
+        return self.memory + [point for point, until in self.vetoed if until > self.steps_done]
+
     def next_step(self, steps):
         # with extra power the robot coasts further: keep those steps short
         clear = 0.0 if self.scan is None or self.boost else clearance(self.scan, 1)
@@ -277,7 +297,7 @@ class ExplorerNode(Node):
         direction, curvature, length, start = self.step
         pose = self.pose("odom")
         travelled = 0.0 if pose is None else math.dist(start[:2], pose[:2])
-        if (pose is None or self.blocked or travelled >= length - (REVERSE_COAST if direction < 0 else 0.0)
+        if (pose is None or self.blocked or travelled >= length - (0.0 if self.climbing else COAST)
                 or now - self.since > length / SPEED + 0.8):
             self.stop_robot()
             self.enter("settle")
@@ -333,8 +353,9 @@ class ExplorerNode(Node):
             # Backing off in between must not reset this, or it goes back and forth.
             if self.last_veto and math.dist(where[:2], self.last_veto) < 0.35:
                 point = None if self.scan is None else ex.blocking_point(self.scan, where, direction)
-                self.memory.append(point or ex.obstacle_from_stuck(where, direction))
-                self.say("vetoed here before: obstacle remembered")
+                self.vetoed.append((point or ex.obstacle_from_stuck(where, direction),
+                                    self.steps_done + VETO_MEMORY))
+                self.say("vetoed here before: avoiding that spot for a while")
             self.last_veto = where[:2]
         else:
             self.stuck_count = 0

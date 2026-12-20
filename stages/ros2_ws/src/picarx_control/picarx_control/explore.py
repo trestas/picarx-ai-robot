@@ -10,6 +10,8 @@ TURN_RADIUS = 0.34          # measured on the robot, left and right
 STEER_RADIUS = 0.45
 ARC = 0.12                  # length of one planner motion, m
 BODY_RADIUS = 0.11
+NEAR_WALL = 0.20            # keep to the middle: driving closer than this costs more
+NEAR_COST = 1.6             # base_node vetoes paths that drift into a wall
 # circles along the robot axis that must stay clear (x offsets, m)
 BODY = (0.0, 0.10)
 # base_node vetoes obstacles closer than 0.28 m ahead / 0.25 m behind: plan outside that
@@ -36,6 +38,7 @@ class Grid:
         if start is not None:  # the floor under the robot is often not mapped yet
             self._disc(unknown, start[0], start[1], 0.25, False)
         self.blocked = blocked | unknown
+        self.near = self._inflate(occupied, NEAR_WALL)
 
     def cell(self, x, y):
         return int(math.floor((y - self.oy) / self.res)), int(math.floor((x - self.ox) / self.res))
@@ -125,6 +128,7 @@ def distance_field(grid, goals, reach):
     walls until it runs out of expansions.
     """
     blocked = grid.blocked.tolist()
+    near = grid.near.tolist()
     rows, cols = grid.blocked.shape
     field = [[math.inf] * cols for _ in range(rows)]
     n = int(reach / grid.res)
@@ -145,9 +149,12 @@ def distance_field(grid, goals, reach):
             continue
         for dr, dc, step in moves:
             a, b = r + dr, c + dc
-            if 0 <= a < rows and 0 <= b < cols and not blocked[a][b] and d + step < field[a][b]:
-                field[a][b] = d + step
-                heapq.heappush(queue, (d + step, a, b))
+            if not (0 <= a < rows and 0 <= b < cols) or blocked[a][b]:
+                continue
+            total = d + step * (NEAR_COST if near[a][b] else 1.0)
+            if total < field[a][b]:
+                field[a][b] = total
+                heapq.heappush(queue, (total, a, b))
     return field
 
 
@@ -203,6 +210,9 @@ def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()
             if remaining(*end[:2]) == math.inf:  # no goal can be reached from there
                 continue
             step = ARC * (REVERSE_COST if d < 0 else 1.0) * (1.05 if curvature else 1.0)
+            row, col = grid.cell(end[0], end[1])
+            if grid.near[row, col]:
+                step *= NEAR_COST
             if direction and d != direction:
                 step += SWITCH_COST
             if not path and last and d != last:
