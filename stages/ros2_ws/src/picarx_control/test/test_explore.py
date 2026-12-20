@@ -143,3 +143,12 @@ def test_distance_field_goes_around_walls():
 def test_edge_running_alongside_is_ignored():
     alongside = [(x / 100, 0.05) for x in range(10, 36, 5)]
     assert e.edge_ahead((0, 0, 0), alongside) is None
+
+
+def test_longer_step_only_straight_forward_with_room():
+    straight = [(1, 0.0, (0, 0, 0))] * 6
+    assert math.isclose(e.next_step(straight, e.step_limit(straight, 2.0))[2], 0.48)
+    assert math.isclose(e.step_limit(straight, 0.80), 0.36)
+    assert e.step_limit(straight, 0.40) == e.STEP
+    assert e.step_limit([(-1, 0.0, (0, 0, 0))] * 6, 2.0) == e.STEP
+    assert e.step_limit([(1, 2.9, (0, 0, 0))] * 6, 2.0) == e.STEP

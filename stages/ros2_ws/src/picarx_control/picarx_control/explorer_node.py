@@ -170,9 +170,9 @@ class ExplorerNode(Node):
             return
         self.no_plan = 0
         steps, goal = result
-        direction, curvature, length = ex.next_step(steps)
+        direction, curvature, length = self.next_step(steps)
         self.climbing = False
-        ahead = ex.edge_ahead(pose, self.edges) if direction > 0 else None
+        ahead = ex.edge_ahead(pose, self.edges, reach=max(0.40, length + 0.12)) if direction > 0 else None
         if ahead is not None:
             distance, angle = ahead
             end = ex.move(pose, 1, 0.0, distance + CLIMB_PAST)
@@ -204,7 +204,7 @@ class ExplorerNode(Node):
                         self.enter("done")
                     return
                 steps, goal = self.route = result
-                direction, curvature, length = ex.next_step(steps)
+                direction, curvature, length = self.next_step(steps)
         side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
         self.say(f"pose ({pose[0]:.2f}, {pose[1]:.2f}, {math.degrees(pose[2]):.0f} deg); "
                  f"{len(goals)} frontiers; goal ({goal[0]:.2f}, {goal[1]:.2f}) size {goal[2]}; "
@@ -222,6 +222,10 @@ class ExplorerNode(Node):
             self.enter("plan")
             return
         self.start_step(direction, curvature, length)
+
+    def next_step(self, steps):
+        clear = 0.0 if self.scan is None else clearance(self.scan, 1)
+        return ex.next_step(steps, ex.step_limit(steps, clear))
 
     def give_up_on(self, goal, pose):
         """Blacklist a frontier that many steps have not brought closer."""
