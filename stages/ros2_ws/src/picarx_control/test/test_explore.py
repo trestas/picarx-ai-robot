@@ -152,3 +152,9 @@ def test_longer_step_only_straight_forward_with_room():
     assert e.step_limit(straight, 0.40) == e.STEP
     assert e.step_limit([(-1, 0.0, (0, 0, 0))] * 6, 2.0) == e.STEP
     assert e.step_limit([(1, 2.9, (0, 0, 0))] * 6, 2.0) == e.STEP
+
+
+def test_struggling_step():
+    assert e.struggling(0.12, 0.045, False)      # measured on the carpet
+    assert not e.struggling(0.24, 0.165, False)
+    assert not e.struggling(0.12, 0.0, True)     # a veto is not a weak motor

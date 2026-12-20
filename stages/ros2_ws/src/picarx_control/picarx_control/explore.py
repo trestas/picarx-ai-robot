@@ -291,6 +291,11 @@ def climbed(expected, measured, blocked_by_base):
     return not blocked_by_base and measured >= 0.9 * expected
 
 
+def struggling(expected, measured, blocked_by_base):
+    """Moved, but well short: carpet or a small bump. More power is worth a try."""
+    return not blocked_by_base and expected > 0.05 and measured < 0.6 * expected
+
+
 def is_stuck(expected, measured, blocked_by_base):
     """The robot was told to move and did not. A base_node veto is not 'stuck'."""
     return not blocked_by_base and expected > 0.05 and measured < 0.02

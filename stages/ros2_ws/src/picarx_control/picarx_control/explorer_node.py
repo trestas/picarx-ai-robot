@@ -43,6 +43,7 @@ class ExplorerNode(Node):
         self.scan = None
         self.edges, self.crossed = [], []  # low edges to try; edges already driven over
         self.climbing = False
+        self.boost = 0  # steps left to drive with more power (carpet)
         self.target_edge = []
         self.route = None  # (remaining steps, goal) of the path being followed
         self.last_direction = 0
@@ -157,7 +158,9 @@ class ExplorerNode(Node):
             d for d, limit in ((1, 0.28), (-1, 0.25)) if clearance(self.scan, d) < limit)
         result = ex.follow(grid, pose, self.route, goals)
         if result is None or result[0][0][0] in banned:
-            result = ex.plan(grid, pose, goals, last=self.last_direction, banned=banned)
+            # far frontiers need a longer search; spend the time only after a failure
+            result = ex.plan(grid, pose, goals, last=self.last_direction, banned=banned,
+                             max_expansions=250000 if self.no_plan else 60000)
         self.route = result
         took = time.monotonic() - started
         if result is None:
@@ -165,6 +168,8 @@ class ExplorerNode(Node):
             self.say(f"no reachable frontier ({len(goals)} frontiers, {took:.1f} s)")
             self.no_plan += 1
             self.last_direction = 0  # allow turning back on the next try
+            if self.no_plan == 2:  # a wrongly remembered obstacle may be boxing us in
+                self.memory = [m for m in self.memory if math.dist(m, pose[:2]) > 0.45]
             # the map and scan change a little while standing: try again before giving up
             self.enter("done" if self.drive and self.no_plan >= 3 else "plan")
             return
@@ -224,7 +229,8 @@ class ExplorerNode(Node):
         self.start_step(direction, curvature, length)
 
     def next_step(self, steps):
-        clear = 0.0 if self.scan is None else clearance(self.scan, 1)
+        # with extra power the robot coasts further: keep those steps short
+        clear = 0.0 if self.scan is None or self.boost else clearance(self.scan, 1)
         return ex.next_step(steps, ex.step_limit(steps, clear))
 
     def give_up_on(self, goal, pose):
@@ -264,7 +270,7 @@ class ExplorerNode(Node):
             self.enter("settle")
             return
         msg = Twist()
-        msg.linear.x = direction * (CLIMB_SPEED if self.climbing else SPEED)
+        msg.linear.x = direction * (CLIMB_SPEED if self.climbing or self.boost else SPEED)
         msg.angular.z = msg.linear.x * curvature * ex.TURN_RADIUS / ex.STEER_RADIUS
         self.cmd_pub.publish(msg)
 
@@ -293,7 +299,17 @@ class ExplorerNode(Node):
                 self.crossed.extend(near)
                 self.say("climbed over the low edge")
             self.climbing = False
-        if failed:
+        boosted = self.boost > 0
+        if ex.struggling(length, travelled, self.blocked):
+            self.boost = 4
+            self.say(f"short step ({travelled * 100:.1f} of {length * 100:.0f} cm): more power")
+        else:
+            self.boost = max(0, self.boost - 1)
+        if failed and not boosted:
+            self.stuck_count += 1
+            self.route = None
+            failed = False  # try again with more power before calling it an obstacle
+        elif failed:
             self.stuck_count += 1
             self.memory.append(ex.obstacle_from_stuck(where, direction))
             self.say(f"STUCK ({self.stuck_count}/{MAX_STUCK}): commanded {length * 100:.0f} cm, "
