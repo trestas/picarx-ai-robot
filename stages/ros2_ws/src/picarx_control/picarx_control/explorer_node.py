@@ -47,6 +47,7 @@ class ExplorerNode(Node):
         self.route = None  # (remaining steps, goal) of the path being followed
         self.last_direction = 0
         self.no_plan = 0  # planning failures in a row
+        self.no_way = 0  # times in a row a low edge left no way on
 
         self.map = None
         self.memory, self.blacklist = [], []
@@ -189,8 +190,18 @@ class ExplorerNode(Node):
                 result = ex.plan(grid, pose, goals, last=self.last_direction,
                                  banned=banned)
                 if result is None:
-                    self.say("no way around the low edge")
-                    self.enter("done" if self.drive else "plan")
+                    self.no_way += 1
+                    self.say(f"no way around the low edge {distance * 100:.0f} cm ahead, "
+                             f"{math.degrees(angle):.0f} deg off head on ({self.no_way}/{MAX_STUCK})")
+                    self.route = None
+                    if not self.drive:
+                        self.enter("plan")
+                    elif self.no_way >= MAX_STUCK:
+                        self.enter("done")
+                    elif -1 not in banned:  # back off: more room to line up or go round
+                        self.start_step(-1, 0.0, 2 * ex.ARC)
+                    else:
+                        self.enter("done")
                     return
                 steps, goal = self.route = result
                 direction, curvature, length = ex.next_step(steps)
@@ -200,6 +211,8 @@ class ExplorerNode(Node):
                  f"path {len(steps) * ex.ARC:.2f} m; next: "
                  f"{'forward' if direction > 0 else 'reverse'} {side} {length * 100:.0f} cm "
                  f"(planned in {took:.1f} s)")
+        if direction > 0:
+            self.no_way = 0
         self.publish_path(steps)
         self.save_image(grid, pose, goals, steps)
         if not self.drive:
