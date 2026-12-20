@@ -59,7 +59,7 @@ kartoti:
     tikslai = frontier grupės (bent 8 langeliai), išskyrus juodąjį sąrašą
     draudžiamos kryptys = tos, kurias base_node dabar stabdytų pagal gyvą skeną
     jei ankstesnis kelias dar tinka iš tikros padėties: laikytis jo
-    kitaip planuoti: lankai R = 0,45 m pirmyn ir atgal (iki 60 000 išplėtimų)
+    kitaip planuoti: lankai R = 0,34 m (išmatuota; vairui prašoma 0,45 m kampo) pirmyn ir atgal (iki 60 000 išplėtimų)
     jei kelio nėra: bandyti dar; po 3 kartų iš eilės baigti
     žingsnis = iki 24 cm kelio; atbulai stabdoma 4 cm anksčiau
     išmatuoti poslinkį pagal odometriją

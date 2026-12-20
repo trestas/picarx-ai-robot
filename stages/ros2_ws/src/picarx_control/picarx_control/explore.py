@@ -4,7 +4,10 @@ import math
 
 import numpy as np
 
-TURN_RADIUS = 0.45          # gentle arcs: the front wheels stick at larger steering angles
+TURN_RADIUS = 0.34          # measured on the robot, left and right
+# commanded to get it; the car turns tighter than the bicycle model says. A larger
+# steering angle makes the front wheels stick
+STEER_RADIUS = 0.45
 ARC = 0.12                  # length of one planner motion, m
 BODY_RADIUS = 0.11
 # circles along the robot axis that must stay clear (x offsets, m)

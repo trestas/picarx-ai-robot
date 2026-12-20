@@ -248,7 +248,7 @@ class ExplorerNode(Node):
             return
         msg = Twist()
         msg.linear.x = direction * (CLIMB_SPEED if self.climbing else SPEED)
-        msg.angular.z = msg.linear.x * curvature
+        msg.angular.z = msg.linear.x * curvature * ex.TURN_RADIUS / ex.STEER_RADIUS
         self.cmd_pub.publish(msg)
 
     def judge(self):
