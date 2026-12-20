@@ -43,6 +43,7 @@ class ExplorerNode(Node):
         self.scan = None
         self.edges, self.crossed = [], []  # low edges to try; edges already driven over
         self.climbing = False
+        self.align_tries = 0  # reverse moves made to face the current low edge
         self.boost = 0  # steps left to drive with more power (carpet)
         self.target_edge = []
         self.route = None  # (remaining steps, goal) of the path being followed
@@ -54,7 +55,8 @@ class ExplorerNode(Node):
         self.memory, self.blacklist = [], []
         self.phase, self.since = "plan", 0.0
         self.step = None
-        self.steps_done = self.stuck_count = self.veto_count = 0
+        self.steps_done = self.stuck_count = 0
+        self.last_veto = None  # where base_node last stopped a step
         self.blocked = False
         self.goal, self.goal_tries, self.goal_best = None, 0, math.inf
 
@@ -181,14 +183,25 @@ class ExplorerNode(Node):
         if ahead is not None:
             distance, angle = ahead
             end = ex.move(pose, 1, 0.0, distance + CLIMB_PAST)
-            if angle <= ex.MAX_CLIMB_ANGLE and grid.free_pose(*end, 1):
+            motion = None
+            if self.drive and abs(angle) > ex.MAX_CLIMB_ANGLE and self.align_tries < MAX_STUCK and -1 not in banned:
+                motion = ex.align_motion(grid, pose, angle)
+            if motion:  # back up while turning, then look at the edge again
+                self.align_tries += 1
+                self.say(f"low edge {distance * 100:.0f} cm ahead, {math.degrees(abs(angle)):.0f} "
+                         f"deg off head on: lining up ({self.align_tries}/{MAX_STUCK})")
+                self.route = None
+                self.start_step(-1, *motion)
+                return
+            if abs(angle) <= ex.MAX_CLIMB_ANGLE and grid.free_pose(*end, 1):
                 self.climbing = True
+                self.align_tries = 0
                 spot = ex.move(pose, 1, 0.0, distance)[:2]
                 self.target_edge = [e for e in self.edges if math.dist(e, spot) < 0.2]
                 curvature, length = 0.0, distance + CLIMB_PAST
-                self.say(f"low edge {distance * 100:.0f} cm ahead, "
-                         f"{math.degrees(angle):.0f} deg off head on: will try to climb it")
+                self.say(f"low edge {distance * 100:.0f} cm ahead: climbing head on")
             else:  # cannot line up with it from here: go around for now
+                self.align_tries = 0
                 grid = ex.Grid(data, info.resolution, info.origin.position.x,
                                info.origin.position.y, memory=self.memory + self.edges,
                                start=pose)
@@ -197,7 +210,7 @@ class ExplorerNode(Node):
                 if result is None:
                     self.no_way += 1
                     self.say(f"no way around the low edge {distance * 100:.0f} cm ahead, "
-                             f"{math.degrees(angle):.0f} deg off head on ({self.no_way}/{MAX_STUCK})")
+                             f"{math.degrees(abs(angle)):.0f} deg off head on ({self.no_way}/{MAX_STUCK})")
                     self.route = None
                     if not self.drive:
                         self.enter("plan")
@@ -315,13 +328,16 @@ class ExplorerNode(Node):
             self.say(f"STUCK ({self.stuck_count}/{MAX_STUCK}): commanded {length * 100:.0f} cm, "
                      f"moved {travelled * 100:.1f} cm; obstacle remembered")
         elif self.blocked:
-            self.veto_count += 1
-            self.say(f"base_node vetoed the step ({self.veto_count}), moved {travelled * 100:.1f} cm")
-            if self.veto_count >= 2:  # it sees something the map does not
-                self.memory.append(ex.obstacle_from_stuck(where, direction))
-                self.veto_count = 0
+            self.say(f"base_node vetoed the step, moved {travelled * 100:.1f} cm")
+            # twice around the same spot: the plan does not know what is there.
+            # Backing off in between must not reset this, or it goes back and forth.
+            if self.last_veto and math.dist(where[:2], self.last_veto) < 0.35:
+                point = None if self.scan is None else ex.blocking_point(self.scan, where, direction)
+                self.memory.append(point or ex.obstacle_from_stuck(where, direction))
+                self.say("vetoed here before: obstacle remembered")
+            self.last_veto = where[:2]
         else:
-            self.stuck_count = self.veto_count = 0
+            self.stuck_count = 0
             self.say(f"step {self.steps_done}: commanded {length * 100:.0f} cm, "
                      f"moved {travelled * 100:.1f} cm")
         if self.stuck_count >= MAX_STUCK:

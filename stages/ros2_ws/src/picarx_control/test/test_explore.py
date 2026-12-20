@@ -86,9 +86,9 @@ def test_stuck_detection():
 def test_edge_ahead_distance_and_angle():
     head_on = [(0.3, y / 100) for y in range(-10, 11, 4)]
     distance, angle = e.edge_ahead((0, 0, 0), head_on)
-    assert math.isclose(distance, 0.3, abs_tol=0.01) and angle < 0.05
+    assert math.isclose(distance, 0.3, abs_tol=0.01) and abs(angle) < 0.05
     slanted = [(0.3 + y / 100, y / 100) for y in range(-10, 11, 4)]
-    assert e.edge_ahead((0, 0, 0), slanted)[1] > e.MAX_CLIMB_ANGLE
+    assert abs(e.edge_ahead((0, 0, 0), slanted)[1]) > e.MAX_CLIMB_ANGLE
     assert e.edge_ahead((0, 0, math.pi), head_on) is None
 
 
@@ -158,3 +158,25 @@ def test_struggling_step():
     assert e.struggling(0.12, 0.045, False)      # measured on the carpet
     assert not e.struggling(0.24, 0.165, False)
     assert not e.struggling(0.12, 0.0, True)     # a veto is not a weak motor
+
+
+def test_planner_sees_the_whole_veto_lane():
+    grid = open_floor([(0.33, 0.14)])  # off the axis, inside what base_node watches
+    assert not grid.free_pose(0.06, 0.0, 0.0, 1)
+
+
+def test_blocking_point_in_map_frame():
+    points = np.array([[0.20, 0.05], [0.35, 0.0], [0.10, 0.30]])
+    x, y = e.blocking_point(points, (1.0, 1.0, math.pi / 2), 1)
+    assert math.isclose(x, 0.95) and math.isclose(y, 1.20)
+    assert e.blocking_point(points, (0, 0, 0), -1) is None
+
+
+def test_align_motion_turns_to_face_the_edge():
+    for slope in (0.5, -0.5):
+        edge = [(0.4 + slope * y / 100, y / 100) for y in range(-10, 11, 4)]
+        _, angle = e.edge_ahead((0, 0, 0), edge, reach=0.6)
+        curvature, length = e.align_motion(open_floor(), (0, 0, 0), angle)
+        turned = e.move((0, 0, 0), -1, curvature, length)[2]
+        assert math.isclose(turned, angle, abs_tol=0.02)
+        assert abs(e.edge_ahead((0, 0, turned), edge, reach=0.8, half_width=0.2)[1]) < 0.05

@@ -14,6 +14,7 @@ BODY_RADIUS = 0.11
 BODY = (0.0, 0.10)
 # base_node vetoes obstacles closer than 0.28 m ahead / 0.25 m behind: plan outside that
 AHEAD, BEHIND = (0.22, 0.26, 0.30), (-0.19, -0.23, -0.27)
+STRIP = (-0.08, 0.0, 0.08)  # across the lane base_node watches (half width 0.11)
 HEADINGS = 24
 REVERSE_COST = 3.0         # nothing watches the floor behind
 SWITCH_COST = 0.15
@@ -71,9 +72,10 @@ class Grid:
             if not self.inside(row, col) or self.blocked[row, col]:
                 return False
         for reach in AHEAD if direction > 0 else BEHIND:
-            row, col = self.cell(x + reach * c, y + reach * s)
-            if self.inside(row, col) and self.occupied[row, col]:
-                return False
+            for side in STRIP:
+                row, col = self.cell(x + reach * c - side * s, y + reach * s + side * c)
+                if self.inside(row, col) and self.occupied[row, col]:
+                    return False
         return True
 
 
@@ -263,14 +265,15 @@ def next_step(steps, max_length=STEP):
     return direction, curvature, length
 
 
-MAX_CLIMB_ANGLE = math.radians(35)  # wheels hitting a step obliquely slide along it
+MAX_CLIMB_ANGLE = math.radians(12)  # a step is crossed best head on: line up first
 ALONG_ANGLE = math.radians(70)  # an edge this turned runs beside the robot, not across
 
 
 def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
     """Low edge in the robot's lane: (distance, approach angle) or None.
 
-    The angle is between the heading and the edge normal; 0 means head on.
+    The angle is how far the robot must turn to face the edge head on (rad,
+    positive = left, 0 means it already does).
     """
     c, s = math.cos(pose[2]), math.sin(pose[2])
     local = [((x - pose[0]) * c + (y - pose[1]) * s, -(x - pose[0]) * s + (y - pose[1]) * c)
@@ -280,10 +283,27 @@ def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
         return None
     pts = np.array(near)
     axis = np.linalg.svd(pts - pts.mean(axis=0))[2][0]  # direction along the edge
-    angle = math.asin(min(1.0, abs(float(axis[0]))))
-    if angle > ALONG_ANGLE:
+    nx, ny = -float(axis[1]), float(axis[0])  # edge normal, pointing ahead
+    if nx < 0:
+        nx, ny = -nx, -ny
+    angle = math.atan2(ny, nx)
+    if abs(angle) > ALONG_ANGLE:
         return None
     return float(pts[:, 0].min()), angle
+
+
+def align_motion(grid, pose, angle):
+    """Reverse arc that turns the robot to face an edge: (curvature, length) or None.
+
+    Turns by `angle` (positive = left) in one go, or by part of it if that is long.
+    """
+    curvature = -math.copysign(1 / TURN_RADIUS, angle)  # reversing turns the other way
+    length = min(2 * ARC, max(0.06, abs(angle) * TURN_RADIUS))
+    middle = move(pose, -1, curvature, length / 2)
+    end = move(pose, -1, curvature, length)
+    if not (grid.free_pose(*middle, -1) and grid.free_pose(*end, -1)):
+        return None
+    return curvature, length
 
 
 def climbed(expected, measured, blocked_by_base):
@@ -299,6 +319,20 @@ def struggling(expected, measured, blocked_by_base):
 def is_stuck(expected, measured, blocked_by_base):
     """The robot was told to move and did not. A base_node veto is not 'stuck'."""
     return not blocked_by_base and expected > 0.05 and measured < 0.02
+
+
+def blocking_point(points, pose, direction, half_width=0.11):
+    """Map position of the scan point base_node stopped for, or None.
+
+    points: live scan in the robot frame.
+    """
+    x = points[:, 0] * direction
+    mask = (x > 0.05) & (x < 0.40) & (np.abs(points[:, 1]) < half_width)
+    if not mask.any():
+        return None
+    px, py = points[mask][np.argmin(x[mask])]
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return float(pose[0] + px * c - py * s), float(pose[1] + px * s + py * c)
 
 
 def obstacle_from_stuck(pose, direction):

@@ -75,7 +75,7 @@ else:
           f"would drive {travel * 100:.0f} cm")
     if sys.argv[1:] != ["go"]:
         sys.exit()
-    if angle > ex.MAX_CLIMB_ANGLE:
+    if abs(angle) > ex.MAX_CLIMB_ANGLE:
         sys.exit("too oblique, not trying")
 if front < travel + 0.28:
     sys.exit("not enough room beyond the edge")
