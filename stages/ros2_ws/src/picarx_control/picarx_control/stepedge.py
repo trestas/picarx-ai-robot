@@ -17,6 +17,9 @@ HALF_WIDTH = 0.14
 MIN_COVER = 0.08            # m of corridor width an edge must span
 # |a - b| / (a + b) of the two sides: thresholds measured 0.45-0.74, floor reflections <= 0.19
 MIN_CONTRAST = 0.35
+# Lab a/b distance between the sides: a grey-to-yellow floor joint is as bright on
+# both sides (contrast 0.05-0.09) but measured 12-15 here; open floor gave no edges
+MIN_COLOUR = 11.0
 
 
 def ground_point(u, v, width=820, height=616):
@@ -33,6 +36,7 @@ def find_edges(image):
     """Long, contrasting, roughly crosswise line segments in the lower half."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     plain = cv2.GaussianBlur(gray, (5, 5), 0).astype(float)
+    chroma = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2LAB), (5, 5), 0)[:, :, 1:].astype(float)
     gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
     gray = cv2.GaussianBlur(gray, (7, 7), 0)
     lines = cv2.HoughLinesP(cv2.Canny(gray, 30, 90), 1, np.pi / 180, 60,
@@ -48,9 +52,11 @@ def find_edges(image):
             continue
         us = np.linspace(x1, x2, 20).astype(int)
         vs = np.linspace(y1, y2, 20).astype(int)
-        above = np.median(plain[np.clip(vs - 12, 0, height - 1), np.clip(us, 0, width - 1)])
-        below = np.median(plain[np.clip(vs + 12, 0, height - 1), np.clip(us, 0, width - 1)])
-        if abs(above - below) / max(above + below, 1) >= MIN_CONTRAST:
+        over = np.clip(vs - 12, 0, height - 1), np.clip(us, 0, width - 1)
+        under = np.clip(vs + 12, 0, height - 1), np.clip(us, 0, width - 1)
+        above, below = np.median(plain[over]), np.median(plain[under])
+        colour = np.linalg.norm(np.median(chroma[over], axis=0) - np.median(chroma[under], axis=0))
+        if abs(above - below) / max(above + below, 1) >= MIN_CONTRAST or colour >= MIN_COLOUR:
             found.append((int(x1), int(y1), int(x2), int(y2)))
     return found
 

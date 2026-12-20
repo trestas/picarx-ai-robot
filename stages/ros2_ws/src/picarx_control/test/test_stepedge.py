@@ -28,3 +28,9 @@ def test_plain_floor_has_no_step():
 
 def test_map_points_are_thinned():
     assert len(s.to_map([(0.3, 0.0), (0.301, 0.001)], (1.0, 1.0, 0.0))) == 1
+
+
+def test_floor_joint_that_differs_only_in_colour_is_found():
+    image = np.full((616, 820, 3), 130, np.uint8)   # grey near floor
+    image[:500] = (100, 185, 205)                    # yellow wood: brightness contrast 0.16, under 0.35
+    assert s.find_edges(image)
