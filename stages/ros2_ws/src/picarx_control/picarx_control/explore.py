@@ -302,23 +302,99 @@ def edge_ahead(pose, edges, reach=0.40, half_width=0.11):
     return float(pts[:, 0].min()), angle
 
 
-def align_motion(grid, pose, angle):
-    """Reverse arc that turns the robot to face an edge: (curvature, length) or None.
+STANDOFF = (0.35, 0.55)     # robot centre to the edge where the run-up may start, m
+LINE_UP_OFFSET = 0.06       # sideways error allowed there, m
+LINE_UP_ANGLE = math.radians(10)
 
-    Turns by `angle` (positive = left) in one go, or by part of it if that is long.
+
+def edge_line(pose, edges, reach=0.60, half_width=0.25):
+    """The low edge ahead as (centre, heading) on the map, or None.
+
+    heading is the direction that crosses the edge square on. Call it when
+    edge_ahead has seen the edge; this also uses points beside the lane.
     """
-    curvature = -math.copysign(1 / TURN_RADIUS, angle)  # reversing turns the other way
-    length = min(2 * ARC, max(0.06, abs(angle) * TURN_RADIUS))
-    middle = move(pose, -1, curvature, length / 2)
-    end = move(pose, -1, curvature, length)
-    if not (grid.free_pose(*middle, -1) and grid.free_pose(*end, -1)):
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    near = [(x, y) for x, y in edges
+            if 0.05 < (x - pose[0]) * c + (y - pose[1]) * s < reach
+            and abs(-(x - pose[0]) * s + (y - pose[1]) * c) < half_width]
+    if len(near) < 2:
         return None
-    return curvature, length
+    pts = np.array(near)
+    centre = pts.mean(axis=0)
+    axis = np.linalg.svd(pts - centre)[2][0]
+    nx, ny = -float(axis[1]), float(axis[0])
+    if nx * c + ny * s < 0:
+        nx, ny = -nx, -ny
+    return (float(centre[0]), float(centre[1])), math.atan2(ny, nx)
+
+
+def edge_offsets(pose, line):
+    """(distance still to the edge, sideways offset, heading error) from a pose."""
+    (cx, cy), heading = line
+    c, s = math.cos(heading), math.sin(heading)
+    dx, dy = pose[0] - cx, pose[1] - cy
+    error = math.atan2(math.sin(heading - pose[2]), math.cos(heading - pose[2]))
+    return -(dx * c + dy * s), -dx * s + dy * c, error
+
+
+def lined_up(pose, line):
+    along, side, error = edge_offsets(pose, line)
+    return (STANDOFF[0] <= along <= STANDOFF[1] and abs(side) <= LINE_UP_OFFSET
+            and abs(error) <= LINE_UP_ANGLE)
+
+
+def approach(grid, start, line, banned=(), max_expansions=20000):
+    """Arcs, forward and reverse, to a spot square in front of an edge.
+
+    Returns [(direction, curvature, end_pose)] ([] if already there) or None.
+    The path never comes closer to the edge than it has to, so it is not
+    crossed at an angle on the way.
+    """
+    if lined_up(start, line):
+        return []
+    limit = min(STANDOFF[0], edge_offsets(start, line)[0]) - 0.01
+    aim = sum(STANDOFF) / 2
+    cx, cy = line[0]
+    tx, ty = cx - aim * math.cos(line[1]), cy - aim * math.sin(line[1])
+
+    def estimate(pose):
+        error = edge_offsets(pose, line)[2]
+        return max(math.hypot(tx - pose[0], ty - pose[1]) - 0.1, abs(error) * TURN_RADIUS)
+
+    motions = [(d, k) for d in (1, -1) for k in (0.0, 1 / TURN_RADIUS, -1 / TURN_RADIUS)]
+    queue = [(estimate(start), 0, 0.0, start, 0, ())]
+    seen, counter = set(), 0
+    while queue and len(seen) < max_expansions:
+        _, _, cost, pose, direction, path = heapq.heappop(queue)
+        if path and lined_up(pose, line):
+            return list(path)
+        key = (round(pose[0] / 0.04), round(pose[1] / 0.04),
+               round(pose[2] / math.radians(8)), direction)
+        if key in seen:
+            continue
+        seen.add(key)
+        for d, curvature in motions:
+            if not path and d in banned:
+                continue
+            middle = move(pose, d, curvature, ARC / 2)
+            end = move(pose, d, curvature, ARC)
+            if not (grid.free_pose(*middle, d) and grid.free_pose(*end, d)):
+                continue
+            along, side, _ = edge_offsets(end, line)
+            if along < limit and abs(side) < 0.4:
+                continue
+            step = ARC * (1.5 if d < 0 else 1.0) * (1.05 if curvature else 1.0)
+            if direction and d != direction:
+                step += SWITCH_COST
+            counter += 1
+            heapq.heappush(queue, (cost + step + estimate(end), counter, cost + step,
+                                   end, d, path + ((d, curvature, end),)))
+    return None
 
 
 def climbed(expected, measured, blocked_by_base):
     """A climb worked if the robot did not stall short of the planned distance."""
-    return not blocked_by_base and measured >= 0.9 * expected
+    return not blocked_by_base and measured >= 0.82 * expected  # it coasts less off a step
 
 
 def struggling(expected, measured, blocked_by_base):

@@ -94,6 +94,7 @@ def test_edge_ahead_distance_and_angle():
 
 def test_climb_judgement():
     assert e.climbed(0.45, 0.45, False)
+    assert e.climbed(0.80, 0.71, False)  # measured: all four wheels over
     assert not e.climbed(0.73, 0.435, False)  # measured on the robot: front wheels only
     assert not e.climbed(0.45, 0.45, True)
 
@@ -172,14 +173,22 @@ def test_blocking_point_in_map_frame():
     assert e.blocking_point(points, (0, 0, 0), -1) is None
 
 
-def test_align_motion_turns_to_face_the_edge():
-    for slope in (0.5, -0.5):
-        edge = [(0.4 + slope * y / 100, y / 100) for y in range(-10, 11, 4)]
-        _, angle = e.edge_ahead((0, 0, 0), edge, reach=0.6)
-        curvature, length = e.align_motion(open_floor(), (0, 0, 0), angle)
-        turned = e.move((0, 0, 0), -1, curvature, length)[2]
-        assert math.isclose(turned, angle, abs_tol=0.02)
-        assert abs(e.edge_ahead((0, 0, turned), edge, reach=0.8, half_width=0.2)[1]) < 0.05
+def test_approach_ends_square_in_front_of_the_edge():
+    for slope in (0.9, 0.5, -0.5, -0.9):
+        for distance in (0.15, 0.35, 0.55):
+            edge = [(distance + slope * y / 100, y / 100) for y in range(-10, 11, 4)]
+            line = e.edge_line((0, 0, 0), edge, reach=0.8)
+            path = e.approach(open_floor(), (0, 0, 0), line)
+            assert path, (slope, distance)
+            end = path[-1][2]
+            assert e.lined_up(end, line)
+            limit = min(e.STANDOFF[0], e.edge_offsets((0, 0, 0), line)[0]) - 0.02
+            assert all(e.edge_offsets(p, line)[0] >= limit for _, _, p in path)
+
+
+def test_approach_is_empty_when_already_lined_up():
+    edge = [(0.45, y / 100) for y in range(-10, 11, 4)]
+    assert e.approach(open_floor(), (0, 0, 0), e.edge_line((0, 0, 0), edge)) == []
 
 
 def test_path_keeps_away_from_a_wall():

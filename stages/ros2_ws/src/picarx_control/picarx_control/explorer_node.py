@@ -24,12 +24,13 @@ from picarx_control import explore as ex
 from picarx_control.motion import clearance, scan_points
 
 SPEED = 0.12        # commanded m/s; measured about the same
-CLIMB_SPEED = 0.20  # momentum to get the wheels over a threshold (PWM 25)
-CLIMB_PAST = 0.28   # beyond the edge: the rear wheels (wheelbase 17 cm) must cross too
+CLIMB_SPEED = 0.44  # PWM 55: at 40 only the front wheels got over the threshold
+BOOST_SPEED = 0.20  # extra power on carpet (PWM 25)
+CLIMB_PAST = 0.36   # beyond the edge: the rear wheels (wheelbase 17 cm) must cross too
 COAST = 0.04          # it rolls on after stopping: measured 3-7 cm past the target
 VETO_MEMORY = 8       # steps to remember what base_node stopped for
 EDGE_REACH = 0.60    # react to a low edge this far ahead, while there is room to line up
-CLIMB_FROM = 0.40    # start the climb only this close; until then approach in short steps
+LINE_UP_STEPS = 14    # give up lining up after this many steps
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
 MAX_STUCK = 3
 
@@ -46,7 +47,8 @@ class ExplorerNode(Node):
         self.scan = None
         self.edges, self.crossed = [], []  # low edges to try; edges already driven over
         self.climbing = False
-        self.align_tries = 0  # reverse moves made to face the current low edge
+        self.line = None  # the low edge being lined up with: (centre, heading)
+        self.line_steps = 0
         self.boost = 0  # steps left to drive with more power (carpet)
         self.target_edge = []
         self.route = None  # (remaining steps, goal) of the path being followed
@@ -162,6 +164,8 @@ class ExplorerNode(Node):
         # what base_node would veto now; the map can miss what the live scan sees
         banned = () if self.scan is None else tuple(
             d for d, limit in ((1, 0.28), (-1, 0.25)) if clearance(self.scan, d) < limit)
+        if self.line is not None and self.line_up(grid, pose, banned):
+            return
         result = ex.follow(grid, pose, self.route, goals)
         if result is None or result[0][0][0] in banned:
             # far frontiers need a longer search; spend the time only after a failure
@@ -194,51 +198,34 @@ class ExplorerNode(Node):
         ahead = ex.edge_ahead(pose, self.edges, reach=max(EDGE_REACH, length + 0.12)) if direction > 0 else None
         if ahead is not None:
             distance, angle = ahead
-            end = ex.move(pose, 1, 0.0, distance + CLIMB_PAST)
-            motion = None
-            if self.drive and abs(angle) > ex.MAX_CLIMB_ANGLE and self.align_tries < MAX_STUCK and -1 not in banned:
-                motion = ex.align_motion(grid, pose, angle)
-            if motion:  # back up while turning, then look at the edge again
-                self.align_tries += 1
+            line = ex.edge_line(pose, self.edges, reach=max(EDGE_REACH, length + 0.12))
+            if self.drive and line is not None:
                 self.say(f"low edge {distance * 100:.0f} cm ahead, {math.degrees(abs(angle)):.0f} "
-                         f"deg off head on: lining up ({self.align_tries}/{MAX_STUCK})")
-                self.route = None
-                self.start_step(-1, *motion)
-                return
-            facing = abs(angle) <= ex.MAX_CLIMB_ANGLE
-            if facing and distance > CLIMB_FROM and grid.free_pose(*ex.move(pose, 1, 0.0, ex.ARC), 1):
-                curvature, length = 0.0, ex.ARC
-                self.say(f"low edge {distance * 100:.0f} cm ahead: approaching")
-            elif facing and grid.free_pose(*end, 1):
-                self.climbing = True
-                self.align_tries = 0
-                spot = ex.move(pose, 1, 0.0, distance)[:2]
-                self.target_edge = [e for e in self.edges if math.dist(e, spot) < 0.2]
-                curvature, length = 0.0, distance + CLIMB_PAST
-                self.say(f"low edge {distance * 100:.0f} cm ahead: climbing head on")
-            else:  # cannot line up with it from here: go around for now
-                self.align_tries = 0
-                grid = ex.Grid(data, info.resolution, info.origin.position.x,
-                               info.origin.position.y, memory=self.obstacles() + self.edges,
-                               start=pose)
-                result = ex.plan(grid, pose, goals, last=self.last_direction,
-                                 banned=banned)
-                if result is None:
-                    self.no_way += 1
-                    self.say(f"no way around the low edge {distance * 100:.0f} cm ahead, "
-                             f"{math.degrees(abs(angle)):.0f} deg off head on ({self.no_way}/{MAX_STUCK})")
-                    self.route = None
-                    if not self.drive:
-                        self.enter("plan")
-                    elif self.no_way >= MAX_STUCK:
-                        self.enter("done")
-                    elif -1 not in banned:  # back off: more room to line up or go round
-                        self.start_step(-1, 0.0, 2 * ex.ARC)
-                    else:
-                        self.enter("done")
+                         "deg off head on: lining up")
+                self.line, self.line_steps, self.route = line, 0, None
+                if self.line_up(grid, pose, banned):
                     return
-                steps, goal = self.route = result
-                direction, curvature, length = self.next_step(steps)
+            # cannot line up with it from here: go around for now
+            grid = ex.Grid(data, info.resolution, info.origin.position.x,
+                           info.origin.position.y, memory=self.obstacles() + self.edges,
+                           start=pose)
+            result = ex.plan(grid, pose, goals, last=self.last_direction, banned=banned)
+            if result is None:
+                self.no_way += 1
+                self.say(f"no way around the low edge {distance * 100:.0f} cm ahead, "
+                         f"{math.degrees(abs(angle)):.0f} deg off head on ({self.no_way}/{MAX_STUCK})")
+                self.route = None
+                if not self.drive:
+                    self.enter("plan")
+                elif self.no_way >= MAX_STUCK:
+                    self.enter("done")
+                elif -1 not in banned:  # back off: more room to line up or go round
+                    self.start_step(-1, 0.0, 2 * ex.ARC)
+                else:
+                    self.enter("done")
+                return
+            steps, goal = self.route = result
+            direction, curvature, length = self.next_step(steps)
         side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
         self.say(f"pose ({pose[0]:.2f}, {pose[1]:.2f}, {math.degrees(pose[2]):.0f} deg); "
                  f"{len(goals)} frontiers; goal ({goal[0]:.2f}, {goal[1]:.2f}) size {goal[2]}; "
@@ -256,6 +243,35 @@ class ExplorerNode(Node):
             self.enter("plan")
             return
         self.start_step(direction, curvature, length)
+
+    def line_up(self, grid, pose, banned):
+        """One step toward crossing self.line square on. False: give this edge up."""
+        path = None
+        if self.line_steps < LINE_UP_STEPS:
+            path = ex.approach(grid, pose, self.line, banned=banned)
+        if path == []:  # in place: run at it
+            distance = ex.edge_offsets(pose, self.line)[0]
+            if grid.free_pose(*ex.move(pose, 1, 0.0, distance + CLIMB_PAST), 1) and 1 not in banned:
+                self.climbing = True
+                self.target_edge = [e for e in self.edges if math.dist(e, self.line[0]) < 0.3]
+                self.line = None
+                self.say(f"low edge {distance * 100:.0f} cm ahead: climbing head on")
+                self.start_step(1, 0.0, distance + CLIMB_PAST)
+                return True
+            path = None
+        if path is None:
+            self.say("cannot line up with the low edge: going around it")
+            self.memory.extend(e for e in self.edges if math.dist(e, self.line[0]) < 0.3)
+            self.edges = [e for e in self.edges if math.dist(e, self.line[0]) >= 0.3]
+            self.line = None
+            return False
+        self.line_steps += 1
+        direction, curvature, length = ex.next_step(path)
+        self.publish_path(path)
+        self.say(f"lining up, step {self.line_steps}: {'forward' if direction > 0 else 'reverse'} "
+                 f"{length * 100:.0f} cm")
+        self.start_step(direction, curvature, length)
+        return True
 
     def obstacles(self):
         """What the planner must avoid besides the map."""
@@ -303,7 +319,7 @@ class ExplorerNode(Node):
             self.enter("settle")
             return
         msg = Twist()
-        msg.linear.x = direction * (CLIMB_SPEED if self.climbing or self.boost else SPEED)
+        msg.linear.x = direction * (CLIMB_SPEED if self.climbing else BOOST_SPEED if self.boost else SPEED)
         msg.angular.z = msg.linear.x * curvature * ex.TURN_RADIUS / ex.STEER_RADIUS
         self.cmd_pub.publish(msg)
 
@@ -327,10 +343,11 @@ class ExplorerNode(Node):
             failed = not ex.climbed(length, travelled, self.blocked)
             if failed:
                 self.memory.extend(near)
-                self.say("climb failed: the edge is now an obstacle")
+                self.say(f"climb failed after {travelled * 100:.0f} of {length * 100:.0f} cm: "
+                         "the edge is now an obstacle")
             else:
                 self.crossed.extend(near)
-                self.say("climbed over the low edge")
+                self.say(f"climbed over the low edge: {travelled * 100:.0f} of {length * 100:.0f} cm")
             self.climbing = False
         boosted = self.boost > 0
         if ex.struggling(length, travelled, self.blocked):

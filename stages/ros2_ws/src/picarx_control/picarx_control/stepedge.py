@@ -1,7 +1,8 @@
 """Find low steps (thresholds) in a camera frame: edges on the floor the lidar misses.
 
-Geometry constants are approximate (fitted from a few photos with known lidar
-distances) for an 820x616 frame, camera pan 0, tilt -5.
+Geometry constants are approximate, for an 820x616 frame, camera pan 0, tilt -5.
+Roll comes from the lean of door frames, pitch from a threshold measured with a
+ruler (34 cm ahead of the camera); expect distances within about 5 cm.
 """
 import math
 
@@ -10,7 +11,8 @@ import numpy as np
 
 FOCAL = 813.0               # px
 CAMERA_HEIGHT = 0.075       # m above the floor
-CAMERA_PITCH = math.radians(2.5)   # downwards
+CAMERA_PITCH = math.radians(2.6)   # downwards
+CAMERA_ROLL = math.radians(3.0)    # the picture is turned anticlockwise
 CAMERA_X = 0.09             # m ahead of base_link
 MAX_RANGE = 0.75            # farther edges are too uncertain
 HALF_WIDTH = 0.14
@@ -25,11 +27,14 @@ MIN_COLOUR = 11.0
 def ground_point(u, v, width=820, height=616):
     """Pixel -> (x forward, y left) on the floor in base_link, or None above the horizon."""
     scale = width / 820.0
-    down = math.atan((v - height / 2) / (FOCAL * scale)) + CAMERA_PITCH
+    du, dv = u - width / 2, v - height / 2
+    c, s = math.cos(CAMERA_ROLL), math.sin(CAMERA_ROLL)
+    du, dv = du * c - dv * s, dv * c + du * s  # level the picture
+    down = math.atan(dv / (FOCAL * scale)) + CAMERA_PITCH
     if down <= 0.01:
         return None
     x = CAMERA_HEIGHT / math.tan(down)
-    return x + CAMERA_X, -(u - width / 2) * x / (FOCAL * scale)
+    return x + CAMERA_X, -du * x / (FOCAL * scale)
 
 
 def find_edges(image):

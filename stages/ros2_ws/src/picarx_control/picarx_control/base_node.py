@@ -32,7 +32,7 @@ class BaseNode(Node):
         super().__init__("base_node")
         self.dry_run = self.declare_parameter("dry_run", False).value
         self.timeout = self.declare_parameter("timeout", 0.5).value
-        self.trim = self.declare_parameter("trim_deg", 5.5).value
+        self.trim = self.declare_parameter("trim_deg", 4.5).value
 
         self.stop_front = self.declare_parameter("stop_front", 0.28).value
         self.px = Picarx()
@@ -52,6 +52,7 @@ class BaseNode(Node):
         self.points, self.scan_time = None, 0.0
         self.cmd, self.cmd_time = (0, 0.0), 0.0
         self.last_status = None
+        self.sonar_hits = 0
 
         self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
@@ -79,6 +80,13 @@ class BaseNode(Node):
         else:
             try:
                 sonar = self.px.get_distance() if speed > 0 else None
+                # one short echo while driving is usually motor noise: need two in a row
+                if sonar is not None and 0 < sonar < 15:
+                    self.sonar_hits += 1
+                    if self.sonar_hits < 2:
+                        sonar = None
+                else:
+                    self.sonar_hits = 0
                 gray = self.px.get_grayscale_data()
                 reason = veto(speed, self.points, now - self.scan_time, sonar, gray,
                               stop_front=self.stop_front)

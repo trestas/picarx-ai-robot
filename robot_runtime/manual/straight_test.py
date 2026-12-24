@@ -61,7 +61,7 @@ msg.linear.x = SPEED
 began = time.time()
 servo = ""
 try:
-    while math.dist(start[:2], state["pose"][:2]) < target - COAST and time.time() - began < target / SPEED + 2:
+    while math.dist(start[:2], state["pose"][:2]) < target - COAST and time.time() - began < target / 0.07 + 2:
         if state["status"].startswith("blocked"):
             break
         if state["status"].startswith("drive"):

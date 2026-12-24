@@ -32,8 +32,8 @@ def is_cliff(gray, threshold=CLIFF_RAW):
     return list(gray) != ADC_GARBAGE and min(gray) < threshold
 
 
-def drive_command(v, w, wheelbase=0.17, trim_deg=5.5, max_steer=24.0,
-                  pwm_per_mps=125.0, min_pwm=12, max_pwm=25):
+def drive_command(v, w, wheelbase=0.17, trim_deg=4.5, max_steer=24.0,
+                  pwm_per_mps=125.0, min_pwm=12, max_pwm=55):
     """Twist (v m/s, w rad/s) -> (signed motor speed, servo angle; positive = right).
 
     An Ackermann base cannot turn in place, so v near zero means stop.
