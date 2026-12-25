@@ -10,7 +10,7 @@ DEFAULTS = {
     "sonar": 0.0,             # cm added to the reading
     "floor": 200,             # raw reading below which the floor is missing
     "balance": 0.0,           # % of power taken from the left wheel (+) or the right one (-)
-    "swap": 0.0,              # 1: motor 1 is the right wheel
+    "swap": 1.0,              # 1: motor 1 is the right wheel (seen on this robot)
     "gyro": 0.0,              # rad/s shown by the gyro while standing
 }
 # narrow on purpose: no calibration may switch off a safety check
