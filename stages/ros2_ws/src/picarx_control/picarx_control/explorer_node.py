@@ -33,6 +33,8 @@ EDGE_REACH = 0.60    # react to a low edge this far ahead, while there is room t
 LINE_UP_STEPS = 14    # give up lining up after this many steps
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
 MAX_STUCK = 3
+TURN_STEPS = 30      # give up turning round after this many steps
+ARRIVED = 0.25       # close enough to a requested point, m
 
 
 class ExplorerNode(Node):
@@ -44,6 +46,22 @@ class ExplorerNode(Node):
         self.camera = self.declare_parameter("camera", True).value
         self.frame = self.declare_parameter("frame_path", "/tmp/explorer_frame.jpg").value
         self.climb = self.declare_parameter("climb", True).value
+        x = self.declare_parameter("goal_x", math.nan).value
+        y = self.declare_parameter("goal_y", math.nan).value
+        # drive to this map point instead of exploring
+        self.target = None if math.isnan(x) or math.isnan(y) else (x, y)
+        path = self.declare_parameter("trail_file", "").value
+        self.trail = []  # points driven over earlier, "x y" per line: the way back
+        if path:
+            with open(path) as f:
+                self.trail = [tuple(map(float, line.split())) for line in f if line.strip()]
+        # only turn by this many degrees (+ = left, the shorter way round) and stop
+        self.turn_by = self.declare_parameter("turn_deg", 0.0).value
+        if self.turn_by:
+            self.max_steps = max(self.max_steps, TURN_STEPS)
+        self.turn = None  # heading to turn round to before driving to the point
+        self.turn_steps = 0
+        self.turn_checked = False
         self.scan = None
         self.edges, self.crossed = [], []  # low edges to try; edges already driven over
         self.climbing = False
@@ -51,6 +69,8 @@ class ExplorerNode(Node):
         self.line_steps = 0
         self.boost = 0  # steps left to drive with more power (carpet)
         self.target_edge = []
+        self.given_up = []  # edge points that could not be lined up with
+        self.edge_retries = 0
         self.route = None  # (remaining steps, goal) of the path being followed
         self.last_direction = 0
         self.no_plan = 0  # planning failures in a row
@@ -63,6 +83,7 @@ class ExplorerNode(Node):
         self.steps_done = self.stuck_count = 0
         self.last_veto = None  # where base_node last stopped a step
         self.vetoed = []  # (map point, forget at this step): the lidar usually sees these
+        self.vetoes = []  # (robot position, step) of every veto
         self.blocked = False
         self.goal, self.goal_tries, self.goal_best = None, 0, math.inf
 
@@ -153,24 +174,45 @@ class ExplorerNode(Node):
             self.enter("plan")
             self.say("waiting for /map and TF")
             return
+        if self.target and math.dist(pose[:2], self.target) <= ARRIVED:
+            self.say(f"arrived at ({pose[0]:.2f}, {pose[1]:.2f})")
+            self.enter("done")
+            return
         self.look_for_steps(pose)
         info = self.map.info
         data = [self.map.data[i * info.width:(i + 1) * info.width] for i in range(info.height)]
         grid = ex.Grid(data, info.resolution, info.origin.position.x, info.origin.position.y,
-                       memory=self.obstacles(), start=pose)
+                       memory=self.obstacles(), start=pose, walls=self.walls(pose), trail=self.trail)
         goals = [g for g in ex.frontiers(grid)
                  if all(math.hypot(g[0] - x, g[1] - y) > 0.3 for x, y in self.blacklist)]
+        if self.target:
+            goals = [(*self.target, 1)]
+        reach = ARRIVED if self.target else 0.35
         started = time.monotonic()
         # what base_node would veto now; the map can miss what the live scan sees
         banned = () if self.scan is None else tuple(
             d for d, limit in ((1, 0.28), (-1, 0.25)) if clearance(self.scan, d) < limit)
+        if self.target and not self.turn_checked:  # the point is behind: turn round first
+            self.turn_checked = True
+            bearing = math.atan2(self.target[1] - pose[1], self.target[0] - pose[0])
+            if abs(ex.heading_error(pose, bearing)) > math.radians(110):
+                self.turn = bearing
+        if self.turn_by and not self.turn_checked:
+            self.turn_checked = True
+            self.turn = pose[2] + math.radians(self.turn_by)
+        if self.turn is not None and self.turn_round(pose, banned):
+            return
+        if self.turn_by:
+            self.enter("done")
+            return
         if self.line is not None and self.line_up(grid, pose, banned):
             return
         result = ex.follow(grid, pose, self.route, goals)
         if result is None or result[0][0][0] in banned:
             # far frontiers need a longer search; spend the time only after a failure
-            result = ex.plan(grid, pose, goals, last=self.last_direction, banned=banned,
-                             max_expansions=250000 if self.no_plan else 60000)
+            result = ex.plan(grid, pose, goals, reach=reach, last=self.last_direction,
+                             banned=banned,
+                             max_expansions=250000 if self.no_plan or self.target else 60000)
         self.route = result
         took = time.monotonic() - started
         if result is None:
@@ -179,6 +221,15 @@ class ExplorerNode(Node):
             self.no_plan += 1
             self.vetoed = []  # temporary obstacles must not box the robot in
             self.last_direction = 0  # allow turning back on the next try
+            # the edge given up may be the only door to the requested point
+            if self.target and self.given_up and self.edge_retries < 2:
+                self.edge_retries += 1
+                self.memory = [m for m in self.memory if m not in self.given_up]
+                self.edges.extend(self.given_up)
+                self.given_up, self.no_plan = [], 0
+                self.say("no way round the low edge: trying it again")
+                self.enter("plan")
+                return
             if self.no_plan == 2:  # a wrongly remembered obstacle may be boxing us in
                 self.memory = [m for m in self.memory if math.dist(m, pose[:2]) > 0.45]
             # too close to a wall for any planned move, but free behind: back away
@@ -208,8 +259,9 @@ class ExplorerNode(Node):
             # cannot line up with it from here: go around for now
             grid = ex.Grid(data, info.resolution, info.origin.position.x,
                            info.origin.position.y, memory=self.obstacles() + self.edges,
-                           start=pose)
-            result = ex.plan(grid, pose, goals, last=self.last_direction, banned=banned)
+                           start=pose, walls=self.walls(pose), trail=self.trail)
+            result = ex.plan(grid, pose, goals, reach=reach, last=self.last_direction,
+                             banned=banned)
             if result is None:
                 self.no_way += 1
                 self.say(f"no way around the low edge {distance * 100:.0f} cm ahead, "
@@ -239,10 +291,42 @@ class ExplorerNode(Node):
         if not self.drive:
             self.enter("plan")
             return
-        if self.give_up_on(goal, pose):
+        # turning round first takes a requested point further away: never drop it
+        if not self.target and self.give_up_on(goal, pose):
             self.enter("plan")
             return
         self.start_step(direction, curvature, length)
+
+    def walls(self, pose):
+        """Live lidar points on the map, or None without a scan."""
+        if self.scan is None:
+            return None
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        return [(pose[0] + c * x - s * y, pose[1] + s * x + c * y) for x, y in self.scan]
+
+    def turn_round(self, pose, banned):
+        """One step of turning towards self.turn. False: finished or not possible."""
+        error = ex.heading_error(pose, self.turn)
+        path = None
+        if self.turn_steps < TURN_STEPS and self.scan is not None:
+            path = ex.turn_path(self.walls(pose), pose, self.turn, banned=banned)
+        if not path:
+            self.say(f"turned round, {math.degrees(abs(error)):.0f} deg left" if path == []
+                     else f"cannot turn further, {math.degrees(abs(error)):.0f} deg left")
+            self.turn = None
+            return False
+        self.turn_steps += 1
+        direction, curvature, length = ex.next_step(path, ex.ARC)
+        side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
+        self.publish_path(path)
+        self.say(f"turning round, step {self.turn_steps}: {'forward' if direction > 0 else 'reverse'} "
+                 f"{side} {length * 100:.0f} cm; {math.degrees(abs(error)):.0f} deg left, "
+                 f"{len(path) * ex.ARC:.2f} m planned")
+        if not self.drive:
+            self.enter("plan")
+            return True
+        self.start_step(direction, curvature, length)
+        return True
 
     def line_up(self, grid, pose, banned):
         """One step toward crossing self.line square on. False: give this edge up."""
@@ -261,7 +345,8 @@ class ExplorerNode(Node):
             path = None
         if path is None:
             self.say("cannot line up with the low edge: going around it")
-            self.memory.extend(e for e in self.edges if math.dist(e, self.line[0]) < 0.3)
+            self.given_up = [e for e in self.edges if math.dist(e, self.line[0]) < 0.3]
+            self.memory.extend(self.given_up)
             self.edges = [e for e in self.edges if math.dist(e, self.line[0]) >= 0.3]
             self.line = None
             return False
@@ -374,6 +459,17 @@ class ExplorerNode(Node):
                                     self.steps_done + VETO_MEMORY))
                 self.say("vetoed here before: avoiding that spot for a while")
             self.last_veto = where[:2]
+            self.vetoes.append((where[:2], self.steps_done))
+            if ex.blocked_again(self.vetoes, where[:2], self.steps_done):
+                self.vetoes = []
+                if self.target or self.turn_by:
+                    self.say("the way is blocked: stopping, a person is needed")
+                    self.enter("done")
+                    return
+                if self.goal is not None:
+                    self.blacklist.append((self.goal[0], self.goal[1]))
+                    self.goal = self.route = None
+                    self.say("frontier blacklisted: vetoed again and again on the way")
         else:
             self.stuck_count = 0
             self.say(f"step {self.steps_done}: commanded {length * 100:.0f} cm, "

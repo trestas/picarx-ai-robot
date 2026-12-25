@@ -26,19 +26,56 @@ TURN_BACK_COST = 0.6       # first motion opposes the step just driven: avoid di
 class Grid:
     """Occupancy grid. data[row, col]: -1 unknown, 0..100 occupancy."""
 
-    def __init__(self, data, resolution, origin_x, origin_y, memory=(), start=None):
+    def __init__(self, data, resolution, origin_x, origin_y, memory=(), start=None, walls=None, trail=()):
         self.res, self.ox, self.oy = resolution, origin_x, origin_y
         self.data = np.array(data, dtype=np.int16)
         occupied = self.data > 50
+        if start is not None and walls is not None:
+            self._trust_scan(occupied, start, walls)
+        driven = np.zeros_like(occupied)  # the robot has been there: it is free
+        for (x0, y0), (x1, y1) in zip(trail, trail[1:]):
+            n = int(math.hypot(x1 - x0, y1 - y0) / self.res) + 1
+            if n * self.res < 0.8:  # a longer gap is not a driven stretch
+                for i in range(n + 1):
+                    self._disc(driven, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 0.17, True)
+        occupied[driven] = False
+        if walls is not None:  # but not what the lidar sees there right now
+            for x, y in walls:
+                row, col = self.cell(x, y)
+                if self.inside(row, col) and driven[row, col]:
+                    occupied[row, col] = True
         for x, y in memory:  # obstacles the lidar cannot see
             self._disc(occupied, x, y, 0.08, True)
         self.occupied = occupied
         blocked = self._inflate(occupied, BODY_RADIUS)
-        unknown = self.data < 0
+        unknown = (self.data < 0) & ~driven
         if start is not None:  # the floor under the robot is often not mapped yet
             self._disc(unknown, start[0], start[1], 0.25, False)
         self.blocked = blocked | unknown
         self.near = self._inflate(occupied, NEAR_WALL)
+
+    def _trust_scan(self, occupied, start, walls, reach=2.5):
+        """What the lidar now sees through is free, whatever the map still holds."""
+        points = np.asarray(walls, dtype=float)
+        if not len(points):
+            return
+        delta = points - np.array(start[:2])
+        length = np.hypot(delta[:, 0], delta[:, 1])
+        ok = length > 0
+        delta, length, points = delta[ok], length[ok], points[ok]
+        along = np.arange(0.0, reach, self.res / 2)
+        rays = (np.array(start[:2])[None, None, :]
+                + delta[:, None, :] / length[:, None, None] * along[None, :, None])
+        rays = rays[along[None, :] < length[:, None] - 0.07]  # stop short of the hit
+        cols = np.floor((rays[:, 0] - self.ox) / self.res).astype(int)
+        rows = np.floor((rays[:, 1] - self.oy) / self.res).astype(int)
+        keep = (rows >= 0) & (rows < occupied.shape[0]) & (cols >= 0) & (cols < occupied.shape[1])
+        seen = np.zeros_like(occupied)
+        seen[rows[keep], cols[keep]] = True
+        for x, y in points:
+            if math.hypot(x - start[0], y - start[1]) < reach + 0.1:
+                self._disc(seen, x, y, self.res, False)
+        occupied[seen] = False
 
     def cell(self, x, y):
         return int(math.floor((y - self.oy) / self.res)), int(math.floor((x - self.ox) / self.res))
@@ -392,6 +429,63 @@ def approach(grid, start, line, banned=(), max_expansions=20000):
     return None
 
 
+TURNED = math.radians(25)   # close enough: ordinary planning steers the rest
+
+
+def heading_error(pose, heading):
+    return math.atan2(math.sin(heading - pose[2]), math.cos(heading - pose[2]))
+
+
+def turn_path(walls, start, heading, banned=(), max_expansions=60000):
+    """Several short arcs, forward and reverse, that turn the robot to `heading`.
+
+    walls: live lidar points on the map (N x 2). There is no room to spare in a
+    corridor, so this uses them with margins just outside base_node's vetoes
+    instead of the coarser map.
+    Returns [(direction, curvature, end_pose)] ([] if already facing it) or None.
+    """
+    if abs(heading_error(start, heading)) <= TURNED:
+        return []
+    walls = np.asarray(walls, dtype=float)
+
+    def free(pose, direction):
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        dx, dy = walls[:, 0] - pose[0], walls[:, 1] - pose[1]
+        x, y = dx * c + dy * s, -dx * s + dy * c
+        for offset in BODY:
+            if (np.hypot(x - offset, y) < 0.10).any():
+                return False
+        ahead = x * direction
+        lane = (ahead > 0.05) & (np.abs(y) <= 0.11)
+        return not (ahead[lane] < (0.29 if direction > 0 else 0.26)).any()
+
+    motions = [(d, k) for d in (1, -1) for k in (1 / TURN_RADIUS, -1 / TURN_RADIUS, 0.0)]
+    queue = [(abs(heading_error(start, heading)) * TURN_RADIUS, 0, 0.0, start, 0, ())]
+    seen, counter = set(), 0
+    while queue and len(seen) < max_expansions:
+        _, _, cost, pose, direction, path = heapq.heappop(queue)
+        if path and abs(heading_error(pose, heading)) <= TURNED:
+            return list(path)
+        key = (round(pose[0] / 0.02), round(pose[1] / 0.02),
+               round(pose[2] / math.radians(5)), direction)
+        if key in seen:
+            continue
+        seen.add(key)
+        for d, curvature in motions:
+            if not path and d in banned:
+                continue
+            middle = move(pose, d, curvature, ARC / 2)
+            end = move(pose, d, curvature, ARC)
+            if not (free(middle, d) and free(end, d)):
+                continue
+            step = ARC + (SWITCH_COST if direction and d != direction else 0.0)
+            counter += 1
+            estimate = abs(heading_error(end, heading)) * TURN_RADIUS
+            heapq.heappush(queue, (cost + step + estimate, counter, cost + step,
+                                   end, d, path + ((d, curvature, end),)))
+    return None
+
+
 def climbed(expected, measured, blocked_by_base):
     """A climb worked if the robot did not stall short of the planned distance."""
     return not blocked_by_base and measured >= 0.82 * expected  # it coasts less off a step
@@ -400,6 +494,13 @@ def climbed(expected, measured, blocked_by_base):
 def struggling(expected, measured, blocked_by_base):
     """Moved, but well short: carpet or a small bump. More power is worth a try."""
     return not blocked_by_base and expected > 0.05 and measured < 0.6 * expected
+
+
+def blocked_again(vetoes, where, step, limit=4, radius=0.35, window=15):
+    """base_node keeps stopping the robot here: planning again will not help."""
+    near = [at for point, at in vetoes
+            if step - at < window and math.dist(point, where) < radius]
+    return len(near) >= limit
 
 
 def is_stuck(expected, measured, blocked_by_base):

@@ -28,6 +28,8 @@ Be `drive:=true` mazgas tik planuoja ir robotas nejuda. Tik tyrinėjimui sustabd
 | `max_steps` | 5 | po tiek žingsnių baigti |
 | `camera` | `true` | ieškoti slenksčių |
 | `climb` | `true` | mėginti juos perlipti (`false`: tik apvažiuoti) |
+| `turn_deg` | 0 | tik pasisukti tiek laipsnių (+ kairėn, trumpesne puse) ir baigti; tikslumas 25° |
+| `goal_x`, `goal_y` | nėra | važiuoti į žemėlapio tašką, o ne tyrinėti |
 | `debug_image` | tuščia | kur įrašyti žemėlapio su planu paveikslą |
 
 ## 2. Architektūra

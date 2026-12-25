@@ -191,6 +191,53 @@ def test_approach_is_empty_when_already_lined_up():
     assert e.approach(open_floor(), (0, 0, 0), e.edge_line((0, 0, 0), edge)) == []
 
 
+def test_turns_round_in_a_narrow_corridor():
+    xs = [i / 100 for i in range(-150, 46, 2)]
+    walls = [(x, side) for x in xs for side in (-0.43, 0.43)]
+    walls += [(0.45, y / 100) for y in range(-43, 44, 2)]  # dead end ahead
+    path = e.turn_path(walls, (0.0, 0.0, 0.0), math.pi)
+    assert path and abs(e.heading_error(path[-1][2], math.pi)) <= e.TURNED
+    assert {d for d, _, _ in path} == {1, -1}
+
+
+def test_live_scan_clears_stale_walls_near_the_robot():
+    data = [[0] * 100 for _ in range(100)]
+    for row in range(40, 61):
+        data[row][52] = 100  # a wall in the map that the lidar no longer sees
+    for row in range(46, 55):
+        data[row][57] = 100  # and one that it does see
+    real = [(0.4, y / 100) for y in range(-20, 21, 2)]
+    grid = e.Grid(data, 0.05, -2.5, -2.5, start=(0, 0, 0), walls=real)
+    assert not grid.occupied[grid.cell(0.12, 0.0)]
+    assert grid.occupied[grid.cell(0.4, 0.0)]
+
+
+def test_driven_trail_opens_a_false_wall():
+    data = [[0] * 100 for _ in range(100)]
+    for row in range(100):
+        data[row][70] = 100  # across the whole map at x = 1.0
+    assert e.plan(e.Grid(data, 0.05, -2.5, -2.5), (0, 0, 0), [(1.8, 0.0, 20)]) is None
+    trail = [(x / 10, 0.0) for x in range(0, 19, 3)]
+    grid = e.Grid(data, 0.05, -2.5, -2.5, trail=trail)
+    assert e.plan(grid, (0, 0, 0), [(1.8, 0.0, 20)]) is not None
+
+
+def test_driven_trail_keeps_what_the_lidar_sees_now():
+    data = [[0] * 100 for _ in range(100)]
+    trail = [(x / 10, 0.0) for x in range(0, 19, 3)]
+    walls = [(1.01, y / 20) for y in range(-50, 50)]
+    grid = e.Grid(data, 0.05, -2.5, -2.5, start=(0, 0, 0), walls=walls, trail=trail)
+    assert grid.occupied[grid.cell(1.01, 0.0)]
+
+
+def test_repeated_vetoes_in_one_place():
+    here = [((0.0, 0.0), step) for step in (1, 3, 5)]
+    assert not e.blocked_again(here, (0.0, 0.0), 5)
+    assert e.blocked_again(here + [((0.1, 0.0), 7)], (0.1, 0.0), 7)
+    assert not e.blocked_again(here + [((1.0, 0.0), 7)], (1.0, 0.0), 7)
+    assert not e.blocked_again(here + [((0.0, 0.0), 40)], (0.0, 0.0), 40)
+
+
 def test_path_keeps_away_from_a_wall():
     data = [[0] * 100 for _ in range(100)]
     for col in range(100):
