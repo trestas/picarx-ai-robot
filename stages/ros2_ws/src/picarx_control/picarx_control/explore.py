@@ -286,19 +286,20 @@ def follow(grid, pose, route, goals, reach=0.55):
 
 
 STEP, LONG_STEP = 0.24, 0.48
+STEP_RANGE = 0.12, 0.60      # what a person may choose; the camera sees the floor to 0.75 m
 
 
-def step_limit(steps, clear_ahead):
-    """Longest step allowed now: longer only straight forward with open space.
+def step_limit(steps, clear_ahead, longest=LONG_STEP):
+    """Longest step allowed now: longer than STEP only straight forward with open space.
 
     clear_ahead is the live lidar distance. Keep 0.28 m for base_node plus a margin.
     Reverse stays short because nothing watches the floor behind.
     """
     direction, curvature, _ = steps[0]
     if direction < 0 or curvature != 0:
-        return STEP
+        return min(STEP, longest)
     room = clear_ahead - 0.28 - 0.15
-    return min(LONG_STEP, max(STEP, ARC * math.floor(room / ARC + 1e-9)))
+    return min(longest, max(STEP, ARC * math.floor(room / ARC + 1e-9)))
 
 
 def next_step(steps, max_length=STEP):

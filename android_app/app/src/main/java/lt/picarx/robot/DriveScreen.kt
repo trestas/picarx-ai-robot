@@ -90,7 +90,7 @@ private fun LiveMap(robot: RobotViewModel, modifier: Modifier) {
         MapView(
             robot.picture, robot.pictureInfo, robot = state.pose, goal = state.goal, path = state.path,
             scan = state.scan, marked = placed, fitRequest = fit,
-            onTap = { if (!state.auto) robot.setGoal(it) },
+            onTap = { if (robot.connected && state.busy.isEmpty()) robot.goTo(it) },
             onPose = if (placing) { { placed = it } } else null,
         )
         if (robot.pictureInfo == null) Column(
@@ -101,7 +101,7 @@ private fun LiveMap(robot: RobotViewModel, modifier: Modifier) {
                 !robot.connected -> robot.problem.ifEmpty { "Nėra ryšio su robotu" }
                 state.busy.isNotEmpty() -> "Palaukite…"
                 state.on -> "Laukiama žemėlapio…"
-                else -> "Įjungus sistemą, robotas pradės kurti naują žemėlapį. Išsaugotą žemėlapį galite pasirinkti skiltyje „Žemėlapiai“."
+                else -> "Įjungus sistemą, robotas stovėdamas ieškos savo vietos paskutiniame ir kituose išsaugotuose žemėlapiuose. Neradęs pradės naują."
             }, color = Color(0xFF263230))
             if (robot.connected && !state.on && state.busy.isEmpty()) Button({ robot.system(true) }) { Text("Įjungti roboto sistemą") }
         } else {
@@ -119,8 +119,9 @@ private fun LiveMap(robot: RobotViewModel, modifier: Modifier) {
             if (placing) Row(Modifier.align(Alignment.BottomCenter).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(::finish) { Text("Atšaukti") }
                 Button({ askPlace = true }, enabled = placed != null) { Text("Robotas čia") }
-            } else if (state.goal == null && state.pose != null && !state.auto) {
-                Label("Palieskite žemėlapį, kad pažymėtumėte tikslą", Modifier.align(Alignment.BottomStart))
+            } else if (state.pose != null) {
+                Label(if (state.mode == "goal") "Palieskite kitą vietą, kad pakeistumėte tikslą"
+                      else "Palieskite žemėlapį – robotas važiuos ten", Modifier.align(Alignment.BottomStart))
             }
         }
     }
@@ -156,11 +157,16 @@ private fun AutoPanel(robot: RobotViewModel) {
     val state = robot.state
     val ready = robot.connected && state.on && state.busy.isEmpty() && state.pose != null && !state.auto
     var steps by rememberSaveable { mutableIntStateOf(30) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    if (creating) Confirm("Sukurti naują žemėlapį?",
+        (if (state.on && state.map != null && state.active == null) "Dabartinis žemėlapis, jei jo neišsaugojote, dings. " else "") +
+            "Iki minutės truks paruošimas, tada robotas pats važiuos ir tyrinės aplinką (iki $steps žingsnių), apeidamas kliūtis. Būkite šalia. Baigus žemėlapį išsaugokite skiltyje „Žemėlapiai“.",
+        "Kurti ir važiuoti", { creating = false }) { robot.createMap(steps) }
     Section("Robotas važiuoja pats") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(robot::driveToGoal, Modifier.weight(1f).height(52.dp), enabled = ready && state.goal != null) {
                 Icon(Icons.Filled.Flag, null)
-                Text(if (state.goal == null) "Tikslas nepažymėtas" else "Važiuoti į tikslą", Modifier.padding(start = 6.dp))
+                Text(if (state.mode == "goal") "Važiuoja į tikslą" else if (state.goal == null) "Palieskite tikslą žemėlapyje" else "Tęsti kelią į tikslą", Modifier.padding(start = 6.dp))
             }
             if (state.goal != null && !state.auto) TextButton(robot::clearGoal) {
                 Icon(Icons.Filled.Close, "Išvalyti tikslą")
@@ -168,13 +174,39 @@ private fun AutoPanel(robot: RobotViewModel) {
         }
         FilledTonalButton({ robot.explore(steps) }, Modifier.fillMaxWidth().height(52.dp), enabled = ready) {
             Icon(Icons.Filled.Explore, null)
-            Text("Tyrinėti ir braižyti žemėlapį", Modifier.padding(start = 6.dp))
+            Text("Tęsti šio žemėlapio tyrinėjimą", Modifier.padding(start = 6.dp))
+        }
+        FilledTonalButton({ creating = true }, Modifier.fillMaxWidth().height(52.dp), enabled = robot.connected && state.busy.isEmpty() && !state.auto) {
+            Icon(Icons.Filled.Add, null)
+            Text("Sukurti naują žemėlapį", Modifier.padding(start = 6.dp))
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Žingsnių:")
+            Text("Tyrinėti žingsnių:")
             listOf(10, 30, 100).forEach { FilterChip(steps == it, { steps = it }, { Text("$it") }) }
         }
+        StepLength(robot)
     }
+}
+
+/** Works while driving too: the next step already has the new length. */
+@Composable
+private fun StepLength(robot: RobotViewModel) {
+    val step = robot.state.step
+    val ready = robot.connected && robot.state.busy.isEmpty()
+    Text("Ilgiausias žingsnis", style = MaterialTheme.typography.labelLarge)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton({ robot.changeStep(-1) }, Modifier.weight(1f), enabled = ready && step > STEP_LENGTHS.first(), contentPadding = PaddingValues(8.dp)) {
+            Icon(Icons.Filled.Remove, null, Modifier.size(18.dp))
+            Text("Trumpiau", maxLines = 1)
+        }
+        Text("$step cm", fontWeight = FontWeight.Bold)
+        FilledTonalButton({ robot.changeStep(1) }, Modifier.weight(1f), enabled = ready && step < STEP_LENGTHS.last(), contentPadding = PaddingValues(8.dp)) {
+            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+            Text("Ilgiau", maxLines = 1)
+        }
+    }
+    Text("Prie kliūčių, posūkiuose ir atbulomis žingsniai lieka trumpi.", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Hold to drive; letting go stops the robot. */

@@ -5,6 +5,7 @@ to the user as is.
 """
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -125,6 +126,41 @@ class MapStore:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def last(self):
+        """Name of the last used map, or None."""
+        try:
+            return (self.folder / ".last").read_text().strip() or None
+        except OSError:
+            return None
+
+    def set_last(self, name):
+        (self.folder / ".last").write_text(check_name(name))
+
+    def update(self, name, source):
+        """Replace a map by a newer version of it, saved as map.* in the folder source."""
+        new = MapStore(source)
+        with self.lock:
+            first = f"{name[:50]}_pradinis"
+            if not self.exists(first):  # the map as it was before the first correction
+                for part in sorted(PARTS, key=lambda p: p == "yaml"):
+                    if self.file(name, part).exists():
+                        shutil.copy2(self.file(name, part), self.file(first, part))
+                self.rename_picture(first)
+            new.file("map", "yaml").write_text(re.sub(
+                r"^image:.*$", f"image: {name}.pgm", new.file("map", "yaml").read_text(), flags=re.M))
+            for part in ("posegraph", "data", "pgm", "json", "yaml"):
+                if new.file("map", part).exists():
+                    os.replace(new.file("map", part), self.file(name, part))
+
+    def rename_picture(self, name):
+        path = self.file(name, "yaml")
+        path.write_text(re.sub(r"^image:.*$", f"image: {name}.pgm", path.read_text(), flags=re.M))
+
+    def grid(self, name):
+        from picarx_control.locate import SavedMap  # needs scipy
+        resolution, origin = read_map_yaml(self.file(name, "yaml").read_text())
+        return SavedMap.from_picture(*read_pgm(self.file(name, "pgm")), resolution, origin)
+
     def save_pose(self, name, pose):
         self.file(name, "json").write_text(json.dumps({"pose": list(pose)}))
 
@@ -198,7 +234,10 @@ def post(backend, maps, path, body):
         if body.get("x") is None:
             backend.set_goal(None)
         else:
-            backend.set_goal((number(body, "x", -1000, 1000), number(body, "y", -1000, 1000)))
+            backend.set_goal((number(body, "x", -1000, 1000), number(body, "y", -1000, 1000)),
+                             body.get("go") is True)
+    elif path == "/api/step":
+        backend.set_step(number(body, "cm", 12, 60) / 100)
     elif path == "/api/start":
         if body.get("what") not in ("goal", "explore"):
             raise ApiError(400, "Netinkama reikšmė: what")
@@ -215,12 +254,38 @@ def post(backend, maps, path, body):
             raise ApiError(409, "Šiame žemėlapyje nėra „slam_toolbox“ duomenų, todėl jį galima tik peržiūrėti")
         backend.activate_map(name, read_pose(body) or maps.pose(name) or [0.0, 0.0, 0.0])
     elif path == "/api/maps/new":
-        backend.new_map()
+        explore = body.get("explore") is True
+        backend.new_map(int(number(body, "steps", 1, 500)) if explore else None)
+    elif path == "/api/calibrate":
+        what = body.get("what")
+        if what not in ("pan", "tilt", "steer", "sonar", "floor", "gyro", "reset"):
+            raise ApiError(400, "Nežinomas kalibravimas")
+        backend.calibrate(what, number(body, "value", -500, 500) if what in ("pan", "tilt", "steer", "sonar") else None)
     elif path == "/api/camera/aim":
         backend.aim(number(body, "pan", -35, 35), number(body, "tilt", -35, 35))
     else:
         raise ApiError(404, "Nėra tokios komandos")
     return {"ok": True}
+
+
+def free_goal(data, width, height, resolution, origin, goal, slack=0.15):
+    """The goal, or the nearest free point if it hit a small gap in the scanned floor."""
+    col = math.floor((goal[0] - origin[0]) / resolution)
+    row = math.floor((goal[1] - origin[1]) / resolution)
+
+    def value(c, r):
+        return data[r * width + c] if 0 <= c < width and 0 <= r < height else -1
+    if value(col, row) > 50:
+        raise ApiError(400, "Čia siena arba kliūtis. Pasirinkite laisvą vietą.")
+    if value(col, row) >= 0:
+        return goal
+    reach = int(slack / resolution + 1e-6)
+    near = [(math.hypot(c, r), c, r) for c in range(-reach, reach + 1) for r in range(-reach, reach + 1)
+            if math.hypot(c, r) <= reach and 0 <= value(col + c, row + r) <= 50]
+    if not near:
+        raise ApiError(400, "Ši vieta dar neištirta. Pasirinkite šviesų plotą.")
+    _, c, r = min(near)
+    return (origin[0] + (col + c + 0.5) * resolution, origin[1] + (row + r + 0.5) * resolution)
 
 
 def make_server(backend, maps, token, host="0.0.0.0", port=8090):

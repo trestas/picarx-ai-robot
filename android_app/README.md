@@ -36,7 +36,14 @@ Pirmą kartą įveskite roboto adresą (arba spauskite „Rasti robotą tinkle�
 | Važiuoti pačiam | laikykite nuspaudę rodyklę; atleidus robotas sustoja |
 | Greičiau, lėčiau | 10–30 cm/s, tik važiuojant rankiniu būdu |
 | Pasisukti N laipsnių | 10–180°, kairėn arba dešinėn, maždaug 7° tikslumu |
-| Nurodyti tikslą | palieskite žemėlapį, tada „Važiuoti į tikslą“ |
+| Įjungti robotą | robotas pats įjungia sistemą ir stovėdamas ieško savo vietos: pirma paskutiniame naudotame žemėlapyje, tada kituose; neradęs pradeda naują |
+| Žemėlapio pataisymai | važiuodamas pagal išsaugotą žemėlapį robotas jį taiso ir sustojęs įsimena; pirmasis variantas lieka kaip „<pavadinimas>_pradinis“ |
+| Kalibruoti | „Jutikliai“ → „Kalibruoti kamerą ir jutiklius“: kamera, ratai, grindų jutikliai, ultragarsas, IMU |
+| Nurodyti tikslą | palieskite žemėlapį – **robotas iškart važiuos ten** |
+| Pakeisti tikslą | palieskite kitą vietą, stabdyti nereikia: robotas pasuks baigęs dabartinį trumpą žingsnį |
+| Tęsti kelią po „SUSTOTI“ | „Tęsti kelią į tikslą“ |
+| Pakeisti žingsnio ilgį | „Trumpiau“, „Ilgiau“: ilgiausias žingsnis 12–60 cm, galima keisti ir važiuojant; prie kliūčių, posūkiuose ir atbulomis žingsniai lieka trumpi |
+| Sukurti naują žemėlapį | „Sukurti naują žemėlapį“: robotas pradeda tuščią žemėlapį ir pats tyrinėja; baigus išsaugokite skiltyje „Žemėlapiai“ |
 | Tyrinėti | „Tyrinėti ir braižyti žemėlapį“, pasirinkus žingsnių skaičių |
 | Sustabdyti | raudonas mygtukas, matomas visose skiltyse |
 | Išsaugoti, naudoti, atsisiųsti, nusiųsti žemėlapį | „Žemėlapiai“; failas – `.zip` |

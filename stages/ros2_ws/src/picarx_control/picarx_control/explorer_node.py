@@ -10,14 +10,14 @@ import subprocess
 import time
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import Point, PoseStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from picarx_control import explore as ex
@@ -41,7 +41,7 @@ class ExplorerNode(Node):
     def __init__(self):
         super().__init__("explorer_node")
         self.drive = self.declare_parameter("drive", False).value
-        self.max_steps = self.declare_parameter("max_steps", 5).value
+        self.max_steps = self.budget = self.declare_parameter("max_steps", 5).value
         self.image = self.declare_parameter("debug_image", "").value
         self.camera = self.declare_parameter("camera", True).value
         self.frame = self.declare_parameter("frame_path", "/tmp/explorer_frame.jpg").value
@@ -62,6 +62,7 @@ class ExplorerNode(Node):
             self.declare_parameter("turn_tolerance_deg", 25.0).value))
         if self.turn_by:
             self.max_steps = max(self.max_steps, TURN_STEPS)
+        self.longest = self.step_length(self.declare_parameter("max_step", ex.LONG_STEP).value)
         self.turn = None  # heading to turn round to before driving to the point
         self.turn_steps = 0
         self.turn_checked = False
@@ -97,6 +98,11 @@ class ExplorerNode(Node):
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(String, "/base/status", self.on_status, 10)
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
+        # latched: a goal changed while this node was still starting is not lost
+        self.create_subscription(
+            Point, "/explorer/goal", self.on_goal,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(Float32, "/explorer/max_step", self.on_max_step, 1)
         self.path_pub = self.create_publisher(Path, "/explorer/path", 1)
         self.state_pub = self.create_publisher(String, "/explorer/state", 10)
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10) if self.drive else None
@@ -106,6 +112,30 @@ class ExplorerNode(Node):
     def say(self, text):
         self.get_logger().info(text)
         self.state_pub.publish(String(data=text))
+
+    def on_goal(self, msg):
+        """Head for another point, keeping what was learnt about obstacles on the way."""
+        if self.target is None:  # exploring or turning: not driving to a point
+            return
+        goal = (msg.x, msg.y)
+        if math.dist(goal, self.target) > 0.005:
+            self.target = goal
+            self.route = self.line = self.turn = None
+            self.turn_checked = False
+            self.turn_steps = self.no_plan = self.no_way = 0
+            self.stuck_count = self.edge_retries = 0
+            self.max_steps = self.steps_done + self.budget
+            if self.phase == "done":
+                self.enter("plan")
+        self.say(f"goal is ({goal[0]:.2f}, {goal[1]:.2f})")
+
+    @staticmethod
+    def step_length(metres):
+        low, high = ex.STEP_RANGE
+        return max(low, min(high, metres))
+
+    def on_max_step(self, msg):
+        self.longest = self.step_length(msg.data)  # from the next step on
 
     def on_map(self, msg):
         self.map = msg
@@ -374,7 +404,7 @@ class ExplorerNode(Node):
     def next_step(self, steps):
         # with extra power the robot coasts further: keep those steps short
         clear = 0.0 if self.scan is None or self.boost else clearance(self.scan, 1)
-        return ex.next_step(steps, ex.step_limit(steps, clear))
+        return ex.next_step(steps, ex.step_limit(steps, clear, self.longest))
 
     def give_up_on(self, goal, pose):
         """Blacklist a frontier that many steps have not brought closer."""

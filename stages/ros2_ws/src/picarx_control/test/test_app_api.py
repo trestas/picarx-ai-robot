@@ -66,16 +66,17 @@ def test_commands_reach_the_robot(robot):
     assert robot("POST", "/api/drive", {"dir": -1, "steer": 0.5, "speed": 0.2})[0] == 200
     assert robot("POST", "/api/turn", {"deg": -45})[0] == 200
     assert robot("POST", "/api/goal", {"x": 1, "y": -2})[0] == 200
+    assert robot("POST", "/api/goal", {"x": 3, "y": 4, "go": True})[0] == 200
     assert robot("POST", "/api/goal", {})[0] == 200
     assert robot("POST", "/api/stop", {})[0] == 200
-    assert robot.backend.calls == [("drive", -1, 0.5, 0.2), ("turn", -45.0), ("set_goal", (1.0, -2.0)),
-                                   ("set_goal", None), ("stop",)]
+    assert robot.backend.calls == [("drive", -1, 0.5, 0.2), ("turn", -45.0), ("set_goal", (1.0, -2.0), False),
+                                   ("set_goal", (3.0, 4.0), True), ("set_goal", None), ("stop",)]
 
 
 @pytest.mark.parametrize("path, body", [
     ("/api/drive", {"dir": 1, "speed": 2.0}), ("/api/drive", {"dir": 1, "steer": float("nan")}),
     ("/api/drive", {"dir": "1"}), ("/api/turn", {"deg": 5}), ("/api/turn", {}),
-    ("/api/start", {"what": "dance"}), ("/api/maps/save", {"name": "../x"}),
+    ("/api/calibrate", {"what": "motor"}), ("/api/calibrate", {"what": "pan"}), ("/api/step", {"cm": 5}), ("/api/step", {"cm": 100}), ("/api/start", {"what": "dance"}), ("/api/maps/save", {"name": "../x"}),
     ("/api/maps/save", {"name": "-rf"}), ("/api/drive", b"[1]"), ("/api/drive", b"{")])
 def test_bad_commands_are_refused(robot, path, body):
     assert robot("POST", path, body)[0] == 400
@@ -115,3 +116,42 @@ def test_saved_pose_is_the_default(robot):
     robot.maps.save_pose("m", (0.5, -1, 0.1))
     robot("POST", "/api/maps/activate", {"name": "m"})
     assert robot.backend.calls == [("activate_map", "m", [0.5, -1.0, 0.1])]
+
+
+def test_last_used_map_is_remembered(tmp_path):
+    from picarx_control.app_api import MapStore
+    assert MapStore(tmp_path).last() is None
+    MapStore(tmp_path).set_last("home")
+    assert MapStore(tmp_path).last() == "home" and MapStore(tmp_path).list() == []
+
+
+def test_corrected_map_replaces_the_old_one_and_keeps_the_first(tmp_path):
+    from picarx_control.app_api import MapStore
+
+    def write(store, name, text):
+        for part in ("pgm", "posegraph", "data"):
+            (store.folder / f"{name}.{part}").write_text(text)
+        (store.folder / f"{name}.yaml").write_text(f"image: x.pgm\nresolution: {text}\n")
+    store, new = MapStore(tmp_path), MapStore(tmp_path / ".corrected")
+    write(store, "home", "1")
+    for text in ("2", "3"):
+        write(new, "map", text)
+        store.update("home", new.folder)
+        assert (tmp_path / "home.data").read_text() == text
+        assert (tmp_path / "home.yaml").read_text() == f"image: home.pgm\nresolution: {text}\n"
+    assert (tmp_path / "home_pradinis.data").read_text() == "1"
+    assert "image: home_pradinis.pgm" in (tmp_path / "home_pradinis.yaml").read_text()
+
+
+def test_goal_in_a_small_gap_moves_to_the_nearest_free_place():
+    from picarx_control.app_api import ApiError, free_goal
+    data = [0] * 100
+    data[5 * 10 + 5] = -1            # a gap one cell wide
+    data[2 * 10 + 2] = 100
+    grid = (data, 10, 10, 0.05, (0.0, 0.0))
+    assert free_goal(*grid, (0.11, 0.31)) == (0.11, 0.31)
+    x, y = free_goal(*grid, (0.27, 0.27))
+    assert data[int(y / 0.05) * 10 + int(x / 0.05)] == 0 and abs(x - 0.27) + abs(y - 0.27) < 0.08
+    for bad in ((0.12, 0.12), (3.0, 3.0)):
+        with pytest.raises(ApiError):
+            free_goal(*grid, bad)

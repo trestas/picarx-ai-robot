@@ -19,17 +19,20 @@ data class SavedMap(val name: String, val info: MapInfo, val size: Long, val sav
 data class Imu(val roll: Double, val pitch: Double, val yaw: Double, val rate: Double, val accel: Double)
 data class LogLine(val time: Long, val text: String)
 
+data class Calibration(val pan: Double, val tilt: Double, val steer: Double, val sonar: Double, val floor: Int, val gyro: Double, val note: String)
+
 data class Sensors(
     val battery: Double? = null, val sonar: Double? = null, val gray: List<Int> = emptyList(),
     val front: Double? = null, val back: Double? = null, val imu: Imu? = null,
     val points: Int = 0, val cpu: Double? = null, val load: Double? = null,
+    val cal: Calibration? = null,
 )
 
 data class RobotState(
     val on: Boolean = false, val busy: String = "", val error: String = "", val mode: String = "idle",
     val status: String? = null, val log: List<LogLine> = emptyList(), val pose: Pose? = null,
     val goal: Point? = null, val path: List<Point> = emptyList(), val scan: List<Point> = emptyList(),
-    val active: String? = null, val map: MapInfo? = null, val sensors: Sensors = Sensors(),
+    val active: String? = null, val map: MapInfo? = null, val step: Int = 48, val sensors: Sensors = Sensors(),
 ) {
     /** The robot is driving by itself. */
     val auto get() = mode == "goal" || mode == "explore" || mode == "turn"
@@ -59,7 +62,7 @@ fun parseState(text: String): RobotState {
         goal = o.optJSONArray("goal")?.point(),
         path = o.optJSONArray("path").map { a, i -> a.getJSONArray(i).point() },
         scan = o.optJSONArray("scan").map { a, i -> a.getJSONArray(i).point() },
-        active = o.text("active"),
+        active = o.text("active"), step = o.optInt("step", 48),
         map = o.optJSONObject("map")?.let { mapInfo(it, it.getLong("id")) },
         sensors = Sensors(
             battery = s.double("battery"), sonar = s.double("sonar"),
@@ -70,6 +73,10 @@ fun parseState(text: String): RobotState {
                     it.getDouble("rate"), it.getDouble("accel"))
             },
             points = s.optInt("points"), cpu = s.double("cpu"), load = s.double("load"),
+            cal = s.optJSONObject("cal")?.let {
+                Calibration(it.getDouble("pan"), it.getDouble("tilt"), it.getDouble("steer"), it.getDouble("sonar"),
+                    it.getInt("floor"), it.getDouble("gyro"), it.optString("note"))
+            },
         ),
     )
 }

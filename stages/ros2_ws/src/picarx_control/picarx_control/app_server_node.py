@@ -18,17 +18,18 @@ from pathlib import Path
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import Twist, Vector3
+from geometry_msgs.msg import Point, Twist, Vector3
 from nav_msgs.msg import OccupancyGrid, Path as PathMsg
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Imu, LaserScan
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from picarx_control.app_api import ApiError, MapStore, make_server, png
-from picarx_control.explore import STEER_RADIUS
+from picarx_control import locate
+from picarx_control.app_api import ApiError, MapStore, free_goal, make_server, png
+from picarx_control.explore import LONG_STEP, STEER_RADIUS
 from picarx_control.motion import clearance, scan_points
 
 RUNTIME = Path.home() / "robot_runtime"
@@ -39,6 +40,9 @@ CAMERA_IDLE = 6.0        # s without viewers: switch the camera off
 CAMERA_REST = (0.0, -5.0)  # stepedge.py assumes this pan and tilt
 EXPLORER_FRAME = Path("/tmp/explorer_frame.jpg")
 GOAL_STEPS = 150
+KEEP_AFTER = 5.0        # s at rest after which corrections of a saved map are written to it
+KEEP_EVERY = 180.0      # s, the same during a long drive
+BOOTED = 300              # s after power-on during which the service start means "robot switched on"
 
 
 class Camera:
@@ -166,10 +170,16 @@ class AppServer(Node):
         self.active = None       # name of the saved map in use
         self.busy, self.error = "", ""
         self.goal, self.path = None, []
+        self.goal_sent = False   # explorer_node has not confirmed the goal yet
         self.mode, self.child = "idle", None
         self.command, self.command_time = (0, 0.0, 0.0), 0.0
         self.moving, self.stopped_at = False, 0.0
         self.aimed = list(CAMERA_REST)
+        self.longest = LONG_STEP  # longest step when driving by itself, m
+
+        self.save_lock = threading.RLock()  # one map job at a time
+        self.kept, self.kept_at = None, 0.0  # pose and time when the active map was last on disk
+        self.changed, self.rest, self.rest_since = False, None, 0.0
 
         self.tf = Buffer()
         TransformListener(self.tf, self)
@@ -180,11 +190,15 @@ class AppServer(Node):
         self.create_subscription(String, "/base/status", lambda m: self.note("status", m.data), 10)
         self.create_subscription(String, "/base/sensors",
                                  lambda m: self.note("sensors", json.loads(m.data)), 10)
-        self.create_subscription(String, "/explorer/state", lambda m: self.say(m.data), 10)
+        self.create_subscription(String, "/explorer/state", self.on_explorer, 10)
         self.create_subscription(PathMsg, "/explorer/path", self.on_path, 1)
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.goal_pub = self.create_publisher(Point, "/explorer/goal", latched)
+        self.step_pub = self.create_publisher(Float32, "/explorer/max_step", 1)
         self.aim_pub = self.create_publisher(Vector3, "/camera/aim", 1)
+        self.calibrate_pub = self.create_publisher(String, "/base/calibrate", 10)
         self.create_timer(0.1, self.tick)
+        threading.Thread(target=self.keeper, daemon=True).start()
 
     # --- ROS side ---
 
@@ -197,6 +211,11 @@ class AppServer(Node):
 
     def say(self, text):
         self.log.append([int(time.time()), text])
+
+    def on_explorer(self, msg):
+        if self.goal and msg.data == "goal is ({:.2f}, {:.2f})".format(*self.goal):
+            self.goal_sent = False
+        self.say(msg.data)
 
     def on_map(self, msg):
         self.map = msg
@@ -297,7 +316,8 @@ class AppServer(Node):
             self.halt()
             self.aim(*CAMERA_REST)
             self.camera.reserve(True)
-            args = ["ros2", "run", "picarx_control", "explorer_node", "--ros-args", "-p", "drive:=true"]
+            args = ["ros2", "run", "picarx_control", "explorer_node", "--ros-args",
+                    "-p", "drive:=true", "-p", f"max_step:={self.longest:.2f}"]
             for param in params:
                 args += ["-p", param]
             logs = RUNTIME / "logs"
@@ -319,11 +339,17 @@ class AppServer(Node):
             self.cmd_pub.publish(Twist())
             self.camera.reserve(False)
             self.path = []
-            if self.mode == "goal" and any(text.startswith("arrived") for _, text in list(self.log)[-3:]):
+            missed = self.mode == "goal" and self.goal_sent and code == 0
+            if self.mode == "goal" and not missed and any(text.startswith("arrived") for _, text in list(self.log)[-3:]):
                 self.goal = None
             if code not in (0, -signal.SIGKILL):
                 self.error = f"explorer_node baigė darbą su klaida ({code})"
             self.mode = "idle"
+            if missed:  # the goal was changed just as the old one was reached
+                try:
+                    self.start("goal", GOAL_STEPS)
+                except ApiError as error:
+                    self.error = error.text
 
     def turn(self, degrees):
         self.launch("turn", f"turn_deg:={degrees:.1f}", "turn_tolerance_deg:=7.0", "camera:=false")
@@ -335,25 +361,44 @@ class AppServer(Node):
         if self.goal is None:
             raise ApiError(409, "Pirma pažymėkite tikslą žemėlapyje")
         x, y = self.goal
+        self.send_goal()  # replaces the latched goal of an earlier run
         self.launch("goal", f"goal_x:={x:.3f}", f"goal_y:={y:.3f}", f"max_steps:={GOAL_STEPS}")
 
-    def set_goal(self, goal):
-        if self.mode == "goal":
-            raise ApiError(409, "Robotas jau važiuoja į tikslą. Pirma jį sustabdykite.")
-        if goal is not None:
+    def set_step(self, metres):
+        """Longest step from now on, also while it is driving."""
+        with self.lock:
+            self.longest = metres
+            self.step_pub.publish(Float32(data=metres))
+
+    def send_goal(self):
+        self.goal_sent = True
+        self.goal_pub.publish(Point(x=self.goal[0], y=self.goal[1]))
+
+    def set_goal(self, goal, go=False):
+        """Mark a goal or remove it (None). With go, drive there, whatever it was doing."""
+        if goal is None:
+            if self.mode == "goal":
+                raise ApiError(409, "Robotas važiuoja į tikslą. Pirma jį sustabdykite.")
+        else:
             grid = self.map
             if grid is None:
                 raise ApiError(409, "Nėra aktyvaus žemėlapio")
             info = grid.info
-            col = math.floor((goal[0] - info.origin.position.x) / info.resolution)
-            row = math.floor((goal[1] - info.origin.position.y) / info.resolution)
-            inside = 0 <= col < info.width and 0 <= row < info.height
-            value = grid.data[row * info.width + col] if inside else -1
-            if value < 0:
-                raise ApiError(400, "Ši vieta dar neištirta. Pasirinkite šviesų plotą.")
-            if value > 50:
-                raise ApiError(400, "Čia siena arba kliūtis. Pasirinkite laisvą vietą.")
-        self.goal = goal
+            goal = free_goal(grid.data, info.width, info.height, info.resolution,
+                             (info.origin.position.x, info.origin.position.y), goal)
+        with self.lock:
+            self.goal = goal
+            if goal is not None and self.mode == "goal":
+                self.send_goal()  # it turns to the new goal after the current short step
+                return
+        if goal is None or not go:
+            return
+        if self.child is not None:  # exploring or turning
+            self.stop()
+            end = time.monotonic() + 3
+            while self.child is not None and time.monotonic() < end:
+                time.sleep(0.05)
+        self.start("goal", GOAL_STEPS)
 
     def background(self, title, job):
         """One long job at a time; the app sees its title, then the error if it fails."""
@@ -367,7 +412,8 @@ class AppServer(Node):
 
         def work():
             try:
-                job()
+                with self.save_lock:
+                    job()
             except Exception as error:
                 self.error = getattr(error, "text", None) or str(error)
             finally:
@@ -387,7 +433,57 @@ class AppServer(Node):
         self.seen.clear()
         self.tf.clear()
 
+    def on_disk(self):
+        self.kept, self.kept_at, self.changed = self.pose(), time.monotonic(), False
+
+    def keeper(self):
+        """Write what the robot corrected while driving back to the saved map in use."""
+        while True:
+            time.sleep(1)
+            try:
+                pose, now = self.pose(), time.monotonic()
+                if self.active is None or pose is None or self.busy:
+                    continue
+                if self.kept is None:
+                    self.kept = pose
+                if locate.apart_by(pose, self.kept, 0.10, 0.2):
+                    self.changed = True
+                if self.rest is None or self.moving or self.child or locate.apart_by(pose, self.rest, 0.02, 0.05):
+                    self.rest, self.rest_since = pose, now
+                if self.changed and (now - self.rest_since > KEEP_AFTER or now - self.kept_at > KEEP_EVERY):
+                    self.keep_changes()
+            except Exception as error:
+                self.get_logger().warning(f"map not updated: {error}")
+                self.on_disk()  # try again after the next drive
+
+    def keep_changes(self):
+        with self.save_lock:
+            name, pose = self.active, self.pose()
+            if name is None or pose is None or not self.changed or self.fresh("status", 2.0) is None:
+                return
+            folder = self.maps.folder / ".corrected"
+            folder.mkdir(exist_ok=True)
+            code, output = self.script("save_explorer_map.sh", ".corrected/map")
+            if code:
+                raise RuntimeError(output)
+            corrected = MapStore(folder)
+            here = (0.0, 0.0, 0.0)
+            if locate.same_place(corrected.grid("map"), here, self.maps.grid(name), here):
+                corrected.save_pose("map", pose)
+                self.maps.update(name, folder)
+                self.say(f"Žemėlapio „{name}“ pataisymai įsiminti")
+            else:
+                self.say(f"Žemėlapio „{name}“ pataisymai neįsiminti: jis per daug pasikeitė, patikrinkite roboto vietą")
+            self.on_disk()
+
+    def calibrate(self, what, value):
+        self.ready()
+        if self.mode != "idle":
+            raise ApiError(409, "Kalibruoti galima tik robotui stovint")
+        self.calibrate_pub.publish(String(data=json.dumps({"what": what, "value": value})))
+
     def start_stack(self):
+        self.keep_changes()
         self.script("stop_explorer_mapping.sh")  # or its last messages would look new
         self.forget()
         self.script("start_explorer_mapping.sh")
@@ -400,6 +496,7 @@ class AppServer(Node):
         raise ApiError(500, f"Sistema paleista ne visa, neatsako: {missing}")
 
     def stop_stack(self):
+        self.keep_changes()
         self.script("stop_explorer_mapping.sh")
         self.forget()
 
@@ -407,12 +504,70 @@ class AppServer(Node):
         if on and self.fresh("status", 2.0) is not None:
             raise ApiError(409, "Sistema jau įjungta")
         if on:
-            self.background("įjungiama roboto sistema (iki 1 min.)", self.start_stack)
+            self.background("įjungiama roboto sistema (iki 1 min.)", self.start_and_locate)
         else:
             self.background("išjungiama roboto sistema", self.stop_stack)
 
-    def new_map(self):
-        self.background("pradedamas naujas žemėlapis (iki 1 min.)", self.start_stack)
+    def start_and_locate(self):
+        """Start and find the robot in the last used map, else in another saved one.
+
+        If none fits, the empty map just started stays in use. The robot stands still.
+        """
+        self.start_stack()
+        end = time.monotonic() + 10
+        while (points := self.fresh("scan", 1.0)) is None and time.monotonic() < end:
+            time.sleep(0.2)
+        if points is None:
+            raise ApiError(500, "Lidaras neatsako, todėl vieta žemėlapyje nenustatyta")
+        self.busy = "ieškoma roboto vietos išsaugotuose žemėlapiuose"
+        names = [m["name"] for m in self.maps.list() if m["usable"]]
+        last = self.maps.last()
+        if last in names:
+            names.remove(last)
+            names.insert(0, last)
+        found = []
+        for i, name in enumerate(names):
+            try:
+                grid = self.maps.grid(name)
+                found.append((grid, locate.locate(grid, points)))
+            except (OSError, ValueError) as error:
+                self.get_logger().warning(f"map {name}: {error}")
+                found.append((None, None))
+            if (i == 0 and name == last) or i == len(names) - 1:
+                best = locate.choose(found)
+                if best is not None:
+                    pose, score, _ = found[best][1]
+                    self.load_map(names[best], pose)
+                    self.say(f"Vieta rasta žemėlapyje „{names[best]}“ (sutampa {score:.0%})")
+                    return
+        self.say("Išsaugotuose žemėlapiuose vieta nerasta, pradėtas naujas žemėlapis")
+
+    def start_after_boot(self):
+        """Robot just switched on: get ready without being asked. Nothing here drives."""
+        time.sleep(3)
+        if float(Path("/proc/uptime").read_text().split()[0]) < BOOTED and self.fresh("status", 2.0) is None:
+            try:
+                self.system(True)
+            except ApiError as error:
+                self.get_logger().warning(error.text)
+
+    def new_map(self, steps=None):
+        """Start an empty map; with steps, then explore by itself to fill it."""
+        asked = time.monotonic()
+
+        def job():
+            self.start_stack()
+            if steps is None:
+                return
+            end = time.monotonic() + 10
+            while self.pose() is None and time.monotonic() < end:
+                time.sleep(0.2)
+            with self.lock:
+                if self.stopped_at > asked:  # STOP while the system was starting
+                    return
+                self.busy = ""
+                self.start("explore", steps)
+        self.background("pradedamas naujas žemėlapis (iki 1 min.)", job)
 
     def save_map(self, name):
         self.ready(need_map=True)
@@ -425,12 +580,17 @@ class AppServer(Node):
             if pose:
                 self.maps.save_pose(name, pose)
             self.active = name
+            self.maps.set_last(name)
+            self.on_disk()
         self.background(f"išsaugomas žemėlapis „{name}“", job)
 
     def activate_map(self, name, pose):
         def job():
             if self.fresh("status", 2.0) is None or self.map is None:
                 self.start_stack()
+            if name != self.active:  # the same map again: its last changes are not wanted
+                self.keep_changes()
+            self.active = None
             self.load_map(name, pose)
         self.background(f"įkeliamas žemėlapis „{name}“", job)
 
@@ -456,9 +616,11 @@ class AppServer(Node):
             self.destroy_client(client)
         self.goal = None
         self.active = name
+        self.maps.set_last(name)
         count, end = self.map_count, time.monotonic() + 15
         while self.map_count < count + 2 and time.monotonic() < end:  # let the picture catch up
             time.sleep(0.2)
+        self.on_disk()
 
     def aim(self, pan, tilt):
         if self.mode not in ("idle", "manual"):
@@ -502,7 +664,7 @@ class AppServer(Node):
                 "id": self.map_count, "resolution": grid.info.resolution,
                 "origin": [grid.info.origin.position.x, grid.info.origin.position.y],
                 "width": grid.info.width, "height": grid.info.height},
-            "camera": self.aimed,
+            "camera": self.aimed, "step": round(self.longest * 100),
             "sensors": {**(self.fresh("sensors", 5.0) or {}), **near, "imu": self.fresh("imu"),
                         "points": 0 if points is None else len(points), "cpu": cpu_temperature(),
                         "load": round(os.getloadavg()[0], 2)},
@@ -543,6 +705,7 @@ def main(args=None):
     port = node.declare_parameter("port", 8090).value
     server = make_server(node, node.maps, access_key(), port=port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=node.start_after_boot, daemon=True).start()
     node.get_logger().info(f"app server on port {port}")
     try:
         rclpy.spin(node)

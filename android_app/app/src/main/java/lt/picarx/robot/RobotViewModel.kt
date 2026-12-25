@@ -35,6 +35,7 @@ import java.util.Locale
 const val MIN_SPEED = 0.10f
 const val MAX_SPEED = 0.30f
 const val SPEED_STEP = 0.04f
+val STEP_LENGTHS = listOf(12, 24, 36, 48, 60)  // cm
 
 class RobotViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("robot", 0)
@@ -204,11 +205,18 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun turn(degrees: Int) = send("/api/turn", json("deg" to degrees))
-    fun setGoal(p: Point) = send("/api/goal", json("x" to p.x.toDouble(), "y" to p.y.toDouble()))
+    /** Drives there at once; while already driving to a goal, changes it. */
+    fun goTo(p: Point) = send("/api/goal", json("x" to p.x.toDouble(), "y" to p.y.toDouble(), "go" to true))
+    fun changeStep(by: Int) {
+        val i = STEP_LENGTHS.indexOfLast { it <= state.step }.coerceAtLeast(0) + by
+        STEP_LENGTHS.getOrNull(i)?.let { send("/api/step", json("cm" to it)) }
+    }
+
     fun clearGoal() = send("/api/goal")
     fun driveToGoal() = send("/api/start", json("what" to "goal"))
     fun explore(steps: Int) = send("/api/start", json("what" to "explore", "steps" to steps))
     fun system(on: Boolean) = send("/api/system", json("on" to on))
+    fun calibrate(what: String, value: Double? = null) = send("/api/calibrate", json("what" to what, "value" to value))
     fun aim(pan: Float, tilt: Float) = send("/api/camera/aim", json("pan" to pan.toDouble(), "tilt" to tilt.toDouble()))
 
     // --- maps ---
@@ -234,6 +242,9 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveMap(name: String) = send("/api/maps/save", json("name" to name))
     fun newMap() = send("/api/maps/new")
+
+    /** Starts an empty map, then the robot explores by itself. */
+    fun createMap(steps: Int) = send("/api/maps/new", json("explore" to true, "steps" to steps))
     fun activate(name: String, pose: Pose? = null) = send("/api/maps/activate", json("name" to name).apply {
         if (pose != null) put("pose", json("x" to pose.x.toDouble(), "y" to pose.y.toDouble(), "yaw" to pose.yaw.toDouble()))
     })

@@ -153,6 +153,11 @@ def test_longer_step_only_straight_forward_with_room():
     assert e.step_limit(straight, 0.40) == e.STEP
     assert e.step_limit([(-1, 0.0, (0, 0, 0))] * 6, 2.0) == e.STEP
     assert e.step_limit([(1, 2.9, (0, 0, 0))] * 6, 2.0) == e.STEP
+    # chosen by a person: never longer than that, still short near obstacles
+    assert math.isclose(e.next_step(straight, e.step_limit(straight, 2.0, 0.60))[2], 0.60)
+    assert e.step_limit(straight, 0.40, 0.60) == e.STEP
+    assert math.isclose(e.next_step(straight, e.step_limit(straight, 2.0, 0.12))[2], 0.12)
+    assert e.step_limit([(-1, 0.0, (0, 0, 0))] * 6, 2.0, 0.12) == 0.12
 
 
 def test_struggling_step():

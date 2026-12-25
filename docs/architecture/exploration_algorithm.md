@@ -30,7 +30,8 @@ Be `drive:=true` mazgas tik planuoja ir robotas nejuda. Tik tyrinėjimui sustabd
 | `climb` | `true` | mėginti juos perlipti (`false`: tik apvažiuoti) |
 | `turn_deg` | 0 | tik pasisukti tiek laipsnių (+ kairėn, trumpesne puse) ir baigti; tikslumas 25° |
 | `turn_tolerance_deg` | 25 | `turn_deg` tikslumas; mažesnis – paskutiniai žingsniai perpus trumpesni (programėlė naudoja 7) |
-| `goal_x`, `goal_y` | nėra | važiuoti į žemėlapio tašką, o ne tyrinėti |
+| `goal_x`, `goal_y` | nėra | važiuoti į žemėlapio tašką, o ne tyrinėti; važiuojant tašką galima pakeisti per `/explorer/goal` (`geometry_msgs/Point`) |
+| `max_step` | 0.48 | ilgiausias žingsnis tiesiai, 0,12–0,60 m; važiuojant keičiamas per `/explorer/max_step` (`std_msgs/Float32`) |
 | `debug_image` | tuščia | kur įrašyti žemėlapio su planu paveikslą |
 
 ## 2. Architektūra

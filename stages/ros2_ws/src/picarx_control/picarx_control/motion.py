@@ -47,13 +47,13 @@ def drive_command(v, w, wheelbase=0.17, trim_deg=4.5, max_steer=24.0,
 
 
 def veto(speed, points, scan_age, sonar_cm, gray,
-         stop_front=0.28, stop_back=0.25, stop_sonar_cm=15, max_scan_age=0.4):
+         stop_front=0.28, stop_back=0.25, stop_sonar_cm=15, max_scan_age=0.4, floor=CLIFF_RAW):
     """Reason why this motion must not happen, or None."""
     if speed == 0:
         return None
     if points is None or scan_age > max_scan_age:
         return "no fresh scan"
-    if is_cliff(gray):
+    if is_cliff(gray, floor):
         return "cliff"
     direction = 1 if speed > 0 else -1
     clear = clearance(points, direction)

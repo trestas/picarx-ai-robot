@@ -208,7 +208,7 @@ fun MapsScreen(robot: RobotViewModel) {
         }
     }
 
-    val unsaved = state.map != null && state.on
+    val unsaved = state.map != null && state.on && state.active == null // a saved map in use is updated by the robot itself
     if (saving) NameDialog("Išsaugoti žemėlapį", "Išsaugoti", "map_" + stamp("yyyy-MM-dd_HHmm"), names, { saving = false }, robot::saveMap)
     sending?.let { uri ->
         val name = remember(uri) {
@@ -222,7 +222,7 @@ fun MapsScreen(robot: RobotViewModel) {
         "Pradėti", { starting = false }, robot::newMap)
     using?.let { name ->
         Confirm("Naudoti „$name“?",
-            (if (unsaved) "Dabartinio žemėlapio neišsaugoti pakeitimai dings. " else "") +
+            (if (unsaved) "Dabartinis neišsaugotas žemėlapis dings. " else "") +
                 "Robotas laikys, kad stovi ten, kur stovėjo išsaugant žemėlapį. Jei stovi kitur, valdymo lange nurodykite jo vietą.",
             "Naudoti", { using = null }) { robot.activate(name) }
     }
@@ -244,7 +244,7 @@ fun CameraScreen(robot: RobotViewModel, wide: Boolean) {
 }
 
 @Composable
-private fun Picture(robot: RobotViewModel, modifier: Modifier) = Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+fun Picture(robot: RobotViewModel, modifier: Modifier) = Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
     robot.frame?.let { Image(remember(it) { it.asImageBitmap() }, "Kameros vaizdas", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
     val note = when {
         !robot.connected -> "Nėra ryšio su robotu"
@@ -318,10 +318,18 @@ fun SensorsScreen(robot: RobotViewModel) {
         Text(robot.problem.ifEmpty { "Nėra ryšio su robotu" }, Modifier.padding(24.dp))
         return
     }
+    var calibrating by rememberSaveable { mutableStateOf(false) }
+    if (calibrating) {
+        CalibrationScreen(robot) { calibrating = false }
+        return
+    }
     LazyVerticalGrid(GridCells.Adaptive(160.dp), contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!state.on) item(span = { GridItemSpan(maxLineSpan) }) {
             Text("Roboto sistema išjungta, todėl daugumos duomenų nėra.", Modifier.padding(4.dp))
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row { FilledTonalButton({ calibrating = true }, enabled = state.on && !state.auto) { Text("Kalibruoti kamerą ir jutiklius") } }
         }
         items(tiles(state.sensors)) { t ->
             Surface(shape = RoundedCornerShape(16.dp), color = if (t.alert) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainer) {
@@ -379,6 +387,6 @@ fun SettingsScreen(robot: RobotViewModel) {
             else Button({ robot.system(true) }, enabled = state.busy.isEmpty()) { Text("Įjungti sistemą") }
         }
     }
-    if (turningOff) Confirm("Išjungti roboto sistemą?", "Neišsaugotas žemėlapis dings. Pats kompiuteris robote liks įjungtas.",
+    if (turningOff) Confirm("Išjungti roboto sistemą?", (if (state.active == null) "Neišsaugotas žemėlapis dings. " else "") + "Pats kompiuteris robote liks įjungtas.",
         "Išjungti", { turningOff = false }) { robot.system(false) }
 }
