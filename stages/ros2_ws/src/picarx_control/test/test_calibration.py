@@ -17,6 +17,12 @@ def test_values_survive_a_restart_and_bad_files(tmp_path):
     assert cal.load(path) == cal.DEFAULTS
 
 
+def test_noise_at_rest_does_not_turn_the_robot():
+    assert cal.turn_rate(0.003, 0.0, True) == 0.0
+    assert cal.turn_rate(0.003, 0.0, False) == 0.003
+    assert cal.turn_rate(0.5, 0.1, True) == 0.4
+
+
 def test_measurements():
     assert cal.floor_limit([[534, 437, 512]] * 5) == 197
     with pytest.raises(cal.CalibrationError):

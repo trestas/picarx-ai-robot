@@ -37,8 +37,8 @@ Pirmą kartą įveskite roboto adresą (arba spauskite „Rasti robotą tinkle�
 | Greičiau, lėčiau | 10–30 cm/s, tik važiuojant rankiniu būdu |
 | Pasisukti N laipsnių | 10–180°, kairėn arba dešinėn, maždaug 7° tikslumu |
 | Įjungti robotą | robotas pats įjungia sistemą ir stovėdamas ieško savo vietos: pirma paskutiniame naudotame žemėlapyje, tada kituose; neradęs pradeda naują |
-| Žemėlapio pataisymai | važiuodamas pagal išsaugotą žemėlapį robotas jį taiso ir sustojęs įsimena; pirmasis variantas lieka kaip „<pavadinimas>_pradinis“ |
-| Kalibruoti | „Jutikliai“ → „Kalibruoti kamerą ir jutiklius“: kamera, ratai, grindų jutikliai, ultragarsas, IMU |
+| Žemėlapio pataisymai | važiuodamas pagal išsaugotą žemėlapį robotas jį taiso ir sustojęs įsimena; stovint, pakėlus ar pernešant žemėlapis nesikeičia, o pastatytas robotas savo vietos ieško iš naujo; pirmasis variantas lieka kaip „<pavadinimas>_pradinis“ |
+| Kalibruoti | „Jutikliai“ → „Kalibruoti kamerą ir jutiklius“: kamera, ratų kryptis ir galia, grindų jutikliai, ultragarsas, IMU |
 | Nurodyti tikslą | palieskite žemėlapį – **robotas iškart važiuos ten** |
 | Pakeisti tikslą | palieskite kitą vietą, stabdyti nereikia: robotas pasuks baigęs dabartinį trumpą žingsnį |
 | Tęsti kelią po „SUSTOTI“ | „Tęsti kelią į tikslą“ |

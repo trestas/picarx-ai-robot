@@ -19,7 +19,7 @@ data class SavedMap(val name: String, val info: MapInfo, val size: Long, val sav
 data class Imu(val roll: Double, val pitch: Double, val yaw: Double, val rate: Double, val accel: Double)
 data class LogLine(val time: Long, val text: String)
 
-data class Calibration(val pan: Double, val tilt: Double, val steer: Double, val sonar: Double, val floor: Int, val gyro: Double, val note: String)
+data class Calibration(val pan: Double, val tilt: Double, val steer: Double, val sonar: Double, val floor: Int, val gyro: Double, val balance: Double, val swap: Boolean, val note: String)
 
 data class Sensors(
     val battery: Double? = null, val sonar: Double? = null, val gray: List<Int> = emptyList(),
@@ -75,7 +75,8 @@ fun parseState(text: String): RobotState {
             points = s.optInt("points"), cpu = s.double("cpu"), load = s.double("load"),
             cal = s.optJSONObject("cal")?.let {
                 Calibration(it.getDouble("pan"), it.getDouble("tilt"), it.getDouble("steer"), it.getDouble("sonar"),
-                    it.getInt("floor"), it.getDouble("gyro"), it.optString("note"))
+                    it.getInt("floor"), it.getDouble("gyro"),
+                    it.optDouble("balance", 0.0), it.optDouble("swap", 0.0) > 0.5, it.optString("note"))
             },
         ),
     )

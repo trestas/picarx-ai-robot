@@ -60,3 +60,14 @@ def test_veto():
     assert veto(15, np.array([[2.0, 0.0]]), 0.0, 10, FLOOR).startswith("sonar")
     assert veto(15, np.array([[2.0, 0.0]]), 0.0, -2, FLOOR) is None
     assert veto(0, None, 9.0, None, [0, 0, 0]) is None
+
+
+def test_inner_wheel_is_slower_both_ways():
+    from picarx_control.motion import lifted, wheel_speeds
+    assert wheel_speeds(37, 4.5) == (37, 37)
+    for speed in (37, -37):
+        left, right = wheel_speeds(speed, 24.0)     # right turn
+        assert left == speed and 0.7 < right / left < 0.9
+        left, right = wheel_speeds(speed, -16.0)    # left turn
+        assert right == speed and 0.7 < left / right < 0.9
+    assert lifted([20, 30, 25]) and not lifted([20, 450, 25]) and not lifted(None)

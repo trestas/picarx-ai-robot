@@ -9,11 +9,13 @@ DEFAULTS = {
     "steer": 4.5,             # servo angle that drives straight, deg
     "sonar": 0.0,             # cm added to the reading
     "floor": 200,             # raw reading below which the floor is missing
+    "balance": 0.0,           # % of power taken from the left wheel (+) or the right one (-)
+    "swap": 0.0,              # 1: motor 1 is the right wheel
     "gyro": 0.0,              # rad/s shown by the gyro while standing
 }
 # narrow on purpose: no calibration may switch off a safety check
 LIMITS = {"pan": (-20, 20), "tilt": (-20, 20), "steer": (-10, 15), "sonar": (-5, 5),
-          "floor": (150, 400), "gyro": (-0.1, 0.1)}
+          "floor": (150, 400), "balance": (-10, 10), "swap": (0, 1), "gyro": (-0.1, 0.1)}
 
 
 class CalibrationError(Exception):
@@ -62,6 +64,12 @@ def sonar_offset(samples, real):
     if len(good) < 3:
         raise CalibrationError("Ultragarsas negauna aido")
     return checked("sonar", round(real - good[len(good) // 2], 1))
+
+
+def turn_rate(raw, bias, standing):
+    """Corrected rad/s. At rest its noise would slowly turn the pose: call it zero."""
+    rate = raw - bias
+    return 0.0 if standing and abs(rate) < 0.01 else rate
 
 
 def gyro_bias(samples):

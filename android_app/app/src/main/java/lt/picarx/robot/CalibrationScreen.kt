@@ -87,6 +87,16 @@ fun CalibrationScreen(robot: RobotViewModel, onClose: () -> Unit) {
             Hint("Jei važiuodamas „Pirmyn“ robotas krypsta, pasukite ratus į priešingą pusę ir pabandykite vėl.")
             Stepper("Į kairę – į dešinę", cal?.steer, ready, "°", 0.5) { robot.calibrate("steer", it) }
         }
+        Section("Galiniai ratai") {
+            Hint("1. Pakelkite robotą, kad ratai suktųsi ore, ir patikrinkite, ar pasisuka tas ratas, kurį paspaudėte. Žiūrima iš roboto galo į priekį.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ robot.calibrate("wheel", -1.0) }, enabled = ready) { Text("Kairysis") }
+                Button({ robot.calibrate("wheel", 1.0) }, enabled = ready) { Text("Dešinysis") }
+                TextButton({ robot.calibrate("swap", if (cal!!.swap) 0.0 else 1.0) }, enabled = ready) { Text("Sukosi kitas – sukeisti") }
+            }
+            Hint("2. Jei vienas ratas sukasi greičiau, sumažinkite jo galią. Teigiama reikšmė silpnina kairįjį, neigiama – dešinįjį.")
+            Stepper("Galios skirtumas", cal?.balance, ready, "%") { robot.calibrate("balance", it) }
+        }
         Section("Grindų jutikliai") {
             Hint("Pastatykite robotą ant įprastų grindų, toliau nuo krašto. Dabar rodo: ${state.sensors.gray.joinToString(" · ").ifEmpty { "–" }}; robotas stabdomas, kai rodmuo mažesnis nei ${cal?.floor ?: "–"}.")
             Button({ robot.calibrate("floor") }, enabled = ready) { Text("Išmatuoti šias grindis") }

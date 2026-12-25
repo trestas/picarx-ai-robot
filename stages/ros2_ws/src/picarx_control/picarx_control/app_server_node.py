@@ -30,7 +30,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from picarx_control import locate
 from picarx_control.app_api import ApiError, MapStore, free_goal, make_server, png
 from picarx_control.explore import LONG_STEP, STEER_RADIUS
-from picarx_control.motion import clearance, scan_points
+from picarx_control.motion import clearance, lifted, scan_points
 
 RUNTIME = Path.home() / "robot_runtime"
 DRIVE_TIMEOUT = 0.4      # s without a message from the app: stop
@@ -40,6 +40,7 @@ CAMERA_IDLE = 6.0        # s without viewers: switch the camera off
 CAMERA_REST = (0.0, -5.0)  # stepedge.py assumes this pan and tilt
 EXPLORER_FRAME = Path("/tmp/explorer_frame.jpg")
 GOAL_STEPS = 150
+MAP_AFTER = 1.5         # s after the wheels stop during which scans may still change the map
 KEEP_AFTER = 5.0        # s at rest after which corrections of a saved map are written to it
 KEEP_EVERY = 180.0      # s, the same during a long drive
 BOOTED = 300              # s after power-on during which the service start means "robot switched on"
@@ -180,6 +181,11 @@ class AppServer(Node):
         self.save_lock = threading.RLock()  # one map job at a time
         self.kept, self.kept_at = None, 0.0  # pose and time when the active map was last on disk
         self.changed, self.rest, self.rest_since = False, None, 0.0
+        self.in_air, self.carried, self.down_since = 0, False, 0.0
+        self.driven = False     # the wheels have turned since the map was last on disk
+        self.map_until = 0.0    # until then scans may change the map
+        self.slam_paused = None  # unknown
+        self.lost = False       # the place in the active map is not trusted: do not write to it
 
         self.tf = Buffer()
         TransformListener(self.tf, self)
@@ -187,7 +193,7 @@ class AppServer(Node):
         self.create_subscription(OccupancyGrid, "/map", self.on_map, latched)
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
         self.create_subscription(Imu, "/imu", self.on_imu, 10)
-        self.create_subscription(String, "/base/status", lambda m: self.note("status", m.data), 10)
+        self.create_subscription(String, "/base/status", self.on_status, 10)
         self.create_subscription(String, "/base/sensors",
                                  lambda m: self.note("sensors", json.loads(m.data)), 10)
         self.create_subscription(String, "/explorer/state", self.on_explorer, 10)
@@ -197,7 +203,13 @@ class AppServer(Node):
         self.step_pub = self.create_publisher(Float32, "/explorer/max_step", 1)
         self.aim_pub = self.create_publisher(Vector3, "/camera/aim", 1)
         self.calibrate_pub = self.create_publisher(String, "/base/calibrate", 10)
+        from rcl_interfaces.srv import GetParameters
+        from slam_toolbox.srv import Pause
+        self.pause_client = self.create_client(Pause, "/slam_toolbox/pause_new_measurements")
+        self.param_client = self.create_client(GetParameters, "/slam_toolbox/get_parameters")
+        self.slam_lock = threading.Lock()
         self.create_timer(0.1, self.tick)
+        threading.Thread(target=self.map_gate, daemon=True).start()
         threading.Thread(target=self.keeper, daemon=True).start()
 
     # --- ROS side ---
@@ -211,6 +223,12 @@ class AppServer(Node):
 
     def say(self, text):
         self.log.append([int(time.time()), text])
+
+    def on_status(self, msg):
+        self.note("status", msg.data)
+        if msg.data.startswith("drive"):
+            self.driven = True
+            self.map_until = max(self.map_until, time.monotonic() + MAP_AFTER)
 
     def on_explorer(self, msg):
         if self.goal and msg.data == "goal is ({:.2f}, {:.2f})".format(*self.goal):
@@ -430,11 +448,92 @@ class AppServer(Node):
 
     def forget(self):
         self.map, self.active, self.goal, self.path = None, None, None, []
+        self.lost = self.carried = False
+        self.slam_paused = None
         self.seen.clear()
         self.tf.clear()
 
+    @staticmethod
+    def ask(client, request, timeout=3.0):
+        """Service answer, or None. Not for the ROS thread."""
+        if not client.service_is_ready():
+            return None
+        done = threading.Event()
+        future = client.call_async(request)
+        future.add_done_callback(lambda _: done.set())
+        if not done.wait(timeout):
+            client.remove_pending_request(future)
+            return None
+        return future.result() if future.exception() is None else None
+
+    def pause_slam(self, pause):
+        """The service only toggles, so look at the present state first."""
+        with self.slam_lock:
+            for _ in range(3):
+                request = self.param_client.srv_type.Request(names=["paused_new_measurements"])
+                answer = self.ask(self.param_client, request)
+                if answer is None or not answer.values:
+                    self.slam_paused = None
+                    return False
+                self.slam_paused = answer.values[0].bool_value
+                if self.slam_paused == pause:
+                    return True
+                self.ask(self.pause_client, self.pause_client.srv_type.Request())
+            return False
+
+    def map_gate(self):
+        """Only a robot driving on its own wheels changes the map."""
+        while True:
+            time.sleep(0.1)
+            try:
+                pause = time.monotonic() > self.map_until
+                if self.map is not None and self.slam_paused != pause:
+                    if not self.pause_slam(pause):
+                        time.sleep(1)
+            except Exception as error:
+                self.get_logger().warning(f"slam_toolbox not paused: {error}")
+                time.sleep(1)
+
     def on_disk(self):
+        self.driven = False
         self.kept, self.kept_at, self.changed = self.pose(), time.monotonic(), False
+
+    def watch_lifting(self):
+        """A robot carried by hand gets lost: SLAM sees no movement. True while that lasts."""
+        now, sensors = time.monotonic(), self.fresh("sensors", 2.5) or {}
+        if lifted(sensors.get("gray"), (sensors.get("cal") or {}).get("floor", 200)):
+            self.in_air += 1
+            # an edge being climbed can hide the floor for a moment
+            if self.in_air >= (4 if self.child else 2) and not self.carried:
+                self.carried = True
+                self.stop()
+                self.say("Robotas pakeltas: pastačius jis ieškos savo vietos iš naujo")
+            self.down_since = now
+        else:
+            self.in_air = 0
+        if self.carried and not self.in_air and now - self.down_since > 3 and not self.busy \
+                and not self.child and not self.moving:
+            self.carried = False
+            if self.active is None:
+                self.say("Robotas buvo pakeltas: neišsaugotas žemėlapis gali būti netikslus")
+            else:
+                self.background("ieškoma vietos pastačius robotą", self.find_again)
+        return self.carried
+
+    def true_place(self):
+        """Place in the active map as last saved, or None when it is not certain."""
+        points = self.fresh("scan", 1.0)
+        found = None if points is None else locate.locate(self.maps.grid(self.active), points)
+        return found if found and found[2] else None
+
+    def find_again(self):
+        found = self.true_place()
+        if found is None:
+            self.lost = True
+            self.say("Vieta žemėlapyje nerasta. Nurodykite ją valdymo lange; iki tol pataisymai neįsimenami")
+            return
+        self.load_map(self.active, found[0])
+        self.say(f"Vieta nustatyta iš naujo (sutampa {found[1]:.0%})")
 
     def keeper(self):
         """Write what the robot corrected while driving back to the saved map in use."""
@@ -442,11 +541,13 @@ class AppServer(Node):
             time.sleep(1)
             try:
                 pose, now = self.pose(), time.monotonic()
+                if self.watch_lifting():
+                    continue
                 if self.active is None or pose is None or self.busy:
                     continue
                 if self.kept is None:
                     self.kept = pose
-                if locate.apart_by(pose, self.kept, 0.10, 0.2):
+                if self.driven and locate.apart_by(pose, self.kept, 0.10, 0.2):
                     self.changed = True
                 if self.rest is None or self.moving or self.child or locate.apart_by(pose, self.rest, 0.02, 0.05):
                     self.rest, self.rest_since = pose, now
@@ -459,7 +560,15 @@ class AppServer(Node):
     def keep_changes(self):
         with self.save_lock:
             name, pose = self.active, self.pose()
-            if name is None or pose is None or not self.changed or self.fresh("status", 2.0) is None:
+            if name is None or pose is None or not self.changed or self.lost or self.carried or self.fresh("status", 2.0) is None:
+                return
+            found = self.true_place()
+            if found and locate.apart(found[0], pose):  # e.g. it was carried or slipped
+                self.lost = True
+                self.say(f"Robotas pasiklydo, žemėlapio „{name}“ pataisymai neįsiminti")
+                if self.child is None and not self.moving and not self.busy:
+                    self.load_map(name, found[0])
+                    self.say(f"Vieta nustatyta iš naujo (sutampa {found[1]:.0%})")
                 return
             folder = self.maps.folder / ".corrected"
             folder.mkdir(exist_ok=True)
@@ -486,10 +595,12 @@ class AppServer(Node):
         self.keep_changes()
         self.script("stop_explorer_mapping.sh")  # or its last messages would look new
         self.forget()
+        self.map_until = time.monotonic() + 120  # the first scan makes the map
         self.script("start_explorer_mapping.sh")
         end = time.monotonic() + 40
         while time.monotonic() < end:
             if self.fresh("status", 2.0) is not None and self.map is not None:
+                self.map_until = time.monotonic() + 3
                 return
             time.sleep(0.5)
         missing = "varikliai (base_node)" if self.fresh("status", 2.0) is None else "žemėlapis (slam_toolbox)"
@@ -605,6 +716,8 @@ class AppServer(Node):
             request.match_type = DeserializePoseGraph.Request.START_AT_GIVEN_POSE
             p = request.initial_pose
             p.x, p.y, p.theta = (float(v) for v in pose)
+            self.map_until = time.monotonic() + 90  # the first scan places the robot
+            self.pause_slam(False)
             done = threading.Event()
             future = client.call_async(request)
             future.add_done_callback(lambda _: done.set())
@@ -615,11 +728,13 @@ class AppServer(Node):
         finally:
             self.destroy_client(client)
         self.goal = None
+        self.lost = False
         self.active = name
         self.maps.set_last(name)
         count, end = self.map_count, time.monotonic() + 15
         while self.map_count < count + 2 and time.monotonic() < end:  # let the picture catch up
             time.sleep(0.2)
+        self.map_until = time.monotonic() + 1
         self.on_disk()
 
     def aim(self, pan, tilt):

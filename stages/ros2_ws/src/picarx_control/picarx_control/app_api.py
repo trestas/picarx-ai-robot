@@ -258,9 +258,9 @@ def post(backend, maps, path, body):
         backend.new_map(int(number(body, "steps", 1, 500)) if explore else None)
     elif path == "/api/calibrate":
         what = body.get("what")
-        if what not in ("pan", "tilt", "steer", "sonar", "floor", "gyro", "reset"):
+        if what not in ("pan", "tilt", "steer", "sonar", "balance", "swap", "wheel", "floor", "gyro", "reset"):
             raise ApiError(400, "Nežinomas kalibravimas")
-        backend.calibrate(what, number(body, "value", -500, 500) if what in ("pan", "tilt", "steer", "sonar") else None)
+        backend.calibrate(what, number(body, "value", -500, 500) if what not in ("floor", "gyro", "reset") else None)
     elif path == "/api/camera/aim":
         backend.aim(number(body, "pan", -35, 35), number(body, "tilt", -35, 35))
     else:

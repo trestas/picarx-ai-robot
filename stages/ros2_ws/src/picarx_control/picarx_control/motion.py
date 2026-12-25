@@ -46,6 +46,22 @@ def drive_command(v, w, wheelbase=0.17, trim_deg=4.5, max_steer=24.0,
     return (pwm if v > 0 else -pwm), servo
 
 
+def wheel_speeds(speed, servo, trim_deg=4.5):
+    """Signed (left, right) rear motor speeds: the wheel inside the turn is slower.
+
+    servo: positive = right. The vendor library slows the outer wheel when going
+    forward, and one wheel even when driving straight with a trimmed servo.
+    """
+    right_turn = servo - trim_deg
+    inner = speed * (100 - min(30.0, abs(right_turn))) / 100
+    return (speed, inner) if right_turn > 0 else (inner, speed)
+
+
+def lifted(gray, threshold=CLIFF_RAW):
+    """No floor under any of the three sensors: the robot is held in the air."""
+    return gray is not None and len(gray) == 3 and list(gray) != ADC_GARBAGE and max(gray) < threshold
+
+
 def veto(speed, points, scan_age, sonar_cm, gray,
          stop_front=0.28, stop_back=0.25, stop_sonar_cm=15, max_scan_age=0.4, floor=CLIFF_RAW):
     """Reason why this motion must not happen, or None."""

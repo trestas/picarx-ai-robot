@@ -26,7 +26,7 @@ from std_msgs.msg import String
 from picarx import Picarx
 
 from picarx_control import calibration
-from picarx_control.motion import drive_command, scan_points, veto
+from picarx_control.motion import drive_command, lifted, scan_points, veto, wheel_speeds
 
 
 class BaseNode(Node):
@@ -37,6 +37,7 @@ class BaseNode(Node):
         self.cal = calibration.load()
         self.trim = self.declare_parameter("trim_deg", self.cal["steer"]).value
         self.cal_note = ""
+        self.wheel, self.wheel_until = 0, 0.0  # wheel being tried: -1 left, 1 right
         self.gyro_samples = None  # list while measuring the gyro at rest
 
         self.stop_front = self.declare_parameter("stop_front", 0.28).value
@@ -81,6 +82,7 @@ class BaseNode(Node):
         self.get_logger().info(f"base_node started (dry_run={self.dry_run})")
 
     def on_cmd(self, msg):
+        self.wheel_until = 0.0
         self.cmd = drive_command(msg.linear.x, msg.angular.z, trim_deg=self.trim)
         self.cmd_time = time.monotonic()
 
@@ -105,7 +107,7 @@ class BaseNode(Node):
             what, value = request["what"], request.get("value")
             if time.monotonic() - self.cmd_time < 1.0:
                 raise calibration.CalibrationError("Kalibruoti galima tik robotui stovint")
-            if what in ("pan", "tilt", "steer"):
+            if what in ("pan", "tilt", "steer", "balance", "swap"):
                 self.set_calibration(what, calibration.checked(what, float(value)))
             elif what == "floor":
                 self.set_calibration(what, calibration.floor_limit(
@@ -113,6 +115,12 @@ class BaseNode(Node):
             elif what == "sonar":
                 self.set_calibration(what, calibration.sonar_offset(
                     [self.px.get_distance() for _ in range(7)], float(value)))
+            elif what == "wheel":
+                if not lifted(self.px.get_grayscale_data(), self.cal["floor"]):
+                    raise calibration.CalibrationError("Pirma pakelkite robotą nuo grindų")
+                self.px.stop()  # the other wheel may still be turning
+                self.wheel, self.wheel_until = (-1 if value < 0 else 1), time.monotonic() + 1.5
+                self.cal_note = f"Sukasi {'kairysis' if value < 0 else 'dešinysis'} ratas"
             elif what == "gyro":
                 if self.imu is None:
                     raise calibration.CalibrationError("IMU neatsako")
@@ -137,6 +145,30 @@ class BaseNode(Node):
                 self.px.set_dir_servo_angle(value)
         elif name in ("pan", "tilt"):
             self.point_camera()
+
+    def run_motors(self, left, right):
+        """Signed speeds of the rear wheels; the motors are mounted mirrored."""
+        balance = self.cal["balance"]
+        less = [max(0.0, balance), max(0.0, -balance)]
+        speeds = [left, right]
+        if self.cal["swap"]:
+            less.reverse()
+            speeds.reverse()
+        self.px.cali_speed_value = less
+        for motor, speed in ((1, speeds[0]), (2, -speeds[1])):
+            if speed:
+                self.px.set_motor_speed(motor, speed)
+
+    def try_wheel(self, now):
+        """Turn one wheel in the air. False when there is nothing to try."""
+        if now > self.wheel_until or self.dry_run:
+            return False
+        if not lifted(self.px.get_grayscale_data(), self.cal["floor"]):
+            self.wheel_until = 0.0
+            self.cal_note = "Sustabdyta: robotas ant grindų"
+            return False
+        self.run_motors(*((25, 0) if self.wheel < 0 else (0, 25)))
+        return True
 
     def measure_gyro(self, rate):
         if time.monotonic() - self.cmd_time < 1.0:
@@ -183,11 +215,18 @@ class BaseNode(Node):
                 speed = 0
 
         if not self.dry_run:
+            trying = False
             if speed == 0:
+                try:
+                    trying = self.try_wheel(now)
+                except Exception as e:
+                    self.wheel_until = 0.0
+                    self.cal_note = f"Nepavyko: {e}"
+            if speed == 0 and not trying:
                 self.px.stop()
-            else:
+            elif speed:
                 self.px.set_dir_servo_angle(servo)
-                (self.px.forward if speed > 0 else self.px.backward)(abs(speed))
+                self.run_motors(*wheel_speeds(speed, servo, self.trim))
 
         self.status_pub.publish(String(data=status))
         if status != self.last_status:
@@ -227,7 +266,8 @@ class BaseNode(Node):
             return
         if self.gyro_samples is not None:
             self.measure_gyro(float(g[2]))
-        g = (g[0], g[1], g[2] - self.cal["gyro"])
+        standing = time.monotonic() - self.cmd_time > 1.0
+        g = (g[0], g[1], calibration.turn_rate(float(g[2]), self.cal["gyro"], standing))
         msg = Imu()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = "imu_link"
