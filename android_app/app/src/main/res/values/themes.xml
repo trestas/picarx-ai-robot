@@ -1,0 +1,4 @@
+<resources>
+    <color name="icon_background">#0F3D3A</color>
+    <style name="Theme.PiCarX" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

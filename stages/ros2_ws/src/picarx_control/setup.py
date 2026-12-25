@@ -33,6 +33,7 @@ setup(
             'base_node = picarx_control.base_node:main',
             'lidar_odom_node = picarx_control.lidar_odom_node:main',
             'explorer_node = picarx_control.explorer_node:main',
+            'app_server_node = picarx_control.app_server_node:main',
         ],
     },
 )

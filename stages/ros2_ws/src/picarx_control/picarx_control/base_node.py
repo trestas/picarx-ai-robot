@@ -5,6 +5,7 @@
 veto a motion (lidar, sonar, floor sensors) but never maneuvers on its own.
 Run with `-p dry_run:=true` to read sensors and log decisions without motion.
 """
+import json
 import math
 import sys
 import time
@@ -16,7 +17,7 @@ for p in (HOME / "03_picarx_base_hw/.venv/lib/python3.12/site-packages",
     sys.path.append(str(p))
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, Vector3
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -40,6 +41,14 @@ class BaseNode(Node):
         self.px.set_dir_servo_angle(self.trim)
         self.px.set_cam_pan_angle(0)    # stepedge.py assumes this camera pose
         self.px.set_cam_tilt_angle(-5)
+        # Before the IMU: opening an ADC scans the I2C bus, which knocks a running
+        # BNO055 out of its mode (so does i2cdetect in a terminal).
+        self.battery = None
+        try:
+            from robot_hat import ADC
+            self.battery = ADC("A4")
+        except Exception as e:
+            self.get_logger().error(f"battery reading unavailable: {e}")
         self.imu = None
         try:
             import adafruit_bno055
@@ -53,18 +62,27 @@ class BaseNode(Node):
         self.cmd, self.cmd_time = (0, 0.0), 0.0
         self.last_status = None
         self.sonar_hits = 0
+        self.sonar = self.gray = None  # last readings, for /base/sensors
 
         self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(Vector3, "/camera/aim", self.on_aim, 1)
+        self.sensors_pub = self.create_publisher(String, "/base/sensors", 10)
         self.imu_pub = self.create_publisher(Imu, "/imu", 10)
         self.status_pub = self.create_publisher(String, "/base/status", 10)
         self.create_timer(0.05, self.control)
         self.create_timer(0.05, self.publish_imu)
+        self.create_timer(1.0, self.publish_sensors)
         self.get_logger().info(f"base_node started (dry_run={self.dry_run})")
 
     def on_cmd(self, msg):
         self.cmd = drive_command(msg.linear.x, msg.angular.z, trim_deg=self.trim)
         self.cmd_time = time.monotonic()
+
+    def on_aim(self, msg):
+        """Camera pan (x) and tilt (y), degrees. Works in dry_run too: nothing drives."""
+        self.px.set_cam_pan_angle(max(-35.0, min(35.0, msg.x)))
+        self.px.set_cam_tilt_angle(max(-35.0, min(35.0, msg.y)))
 
     def on_scan(self, msg):
         self.points = scan_points(msg.ranges, msg.angle_min, msg.angle_increment)
@@ -80,6 +98,7 @@ class BaseNode(Node):
         else:
             try:
                 sonar = self.px.get_distance() if speed > 0 else None
+                self.sonar = sonar
                 # one short echo while driving is usually motor noise: need two in a row
                 if sonar is not None and 0 < sonar < 15:
                     self.sonar_hits += 1
@@ -87,7 +106,7 @@ class BaseNode(Node):
                         sonar = None
                 else:
                     self.sonar_hits = 0
-                gray = self.px.get_grayscale_data()
+                gray = self.gray = self.px.get_grayscale_data()
                 reason = veto(speed, self.points, now - self.scan_time, sonar, gray,
                               stop_front=self.stop_front)
             except Exception as e:
@@ -107,6 +126,25 @@ class BaseNode(Node):
         if status != self.last_status:
             self.get_logger().info(status)
             self.last_status = status
+
+    def publish_sensors(self):
+        """Readings for people to look at. While driving, those control() just took."""
+        try:
+            if time.monotonic() - self.cmd_time > self.timeout:
+                self.sonar = self.px.get_distance()
+                self.gray = self.px.get_grayscale_data()
+        except Exception as e:
+            self.get_logger().warn(f"sensor read failed: {e}", throttle_duration_sec=30.0)
+        battery = None
+        try:
+            if self.battery is not None:
+                battery = round(self.battery.read_voltage() * 3, 2)  # 1:3 divider
+        except Exception as e:
+            self.get_logger().warn(f"battery read failed: {e}", throttle_duration_sec=60.0)
+        sonar = self.sonar if self.sonar is not None and self.sonar > 0 else None  # -1, -2: no echo
+        self.sensors_pub.publish(String(data=json.dumps({
+            "battery": battery, "sonar": sonar,
+            "gray": None if self.gray is None else [int(v) for v in self.gray]})))
 
     def publish_imu(self):
         if self.imu is None:

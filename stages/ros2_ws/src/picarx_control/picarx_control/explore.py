@@ -436,7 +436,7 @@ def heading_error(pose, heading):
     return math.atan2(math.sin(heading - pose[2]), math.cos(heading - pose[2]))
 
 
-def turn_path(walls, start, heading, banned=(), max_expansions=60000):
+def turn_path(walls, start, heading, banned=(), max_expansions=60000, tolerance=TURNED, arc=ARC):
     """Several short arcs, forward and reverse, that turn the robot to `heading`.
 
     walls: live lidar points on the map (N x 2). There is no room to spare in a
@@ -444,7 +444,7 @@ def turn_path(walls, start, heading, banned=(), max_expansions=60000):
     instead of the coarser map.
     Returns [(direction, curvature, end_pose)] ([] if already facing it) or None.
     """
-    if abs(heading_error(start, heading)) <= TURNED:
+    if abs(heading_error(start, heading)) <= tolerance:
         return []
     walls = np.asarray(walls, dtype=float)
 
@@ -464,7 +464,7 @@ def turn_path(walls, start, heading, banned=(), max_expansions=60000):
     seen, counter = set(), 0
     while queue and len(seen) < max_expansions:
         _, _, cost, pose, direction, path = heapq.heappop(queue)
-        if path and abs(heading_error(pose, heading)) <= TURNED:
+        if path and abs(heading_error(pose, heading)) <= tolerance:
             return list(path)
         key = (round(pose[0] / 0.02), round(pose[1] / 0.02),
                round(pose[2] / math.radians(5)), direction)
@@ -474,11 +474,11 @@ def turn_path(walls, start, heading, banned=(), max_expansions=60000):
         for d, curvature in motions:
             if not path and d in banned:
                 continue
-            middle = move(pose, d, curvature, ARC / 2)
-            end = move(pose, d, curvature, ARC)
+            middle = move(pose, d, curvature, arc / 2)
+            end = move(pose, d, curvature, arc)
             if not (free(middle, d) and free(end, d)):
                 continue
-            step = ARC + (SWITCH_COST if direction and d != direction else 0.0)
+            step = arc + (SWITCH_COST if direction and d != direction else 0.0)
             counter += 1
             estimate = abs(heading_error(end, heading)) * TURN_RADIUS
             heapq.heappush(queue, (cost + step + estimate, counter, cost + step,

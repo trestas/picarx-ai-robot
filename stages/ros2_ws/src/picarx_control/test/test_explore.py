@@ -245,3 +245,11 @@ def test_path_keeps_away_from_a_wall():
     grid = e.Grid(data, 0.05, -2.5, -2.5)
     steps, _ = e.plan(grid, (-1.0, -0.12, 0.0), [(1.0, -0.12, 20)])
     assert max(end[1] for _, _, end in steps) > -0.09
+
+
+def test_precise_turn_gets_close_to_the_requested_angle():
+    walls = [(x / 20, y) for x in range(-40, 41) for y in (-1.5, 1.5)]
+    for degrees in (15, 30, -40):
+        heading = math.radians(degrees)
+        path = e.turn_path(walls, (0.0, 0.0, 0.0), heading, tolerance=math.radians(7), arc=e.ARC / 2)
+        assert path and abs(e.heading_error(path[-1][2], heading)) <= math.radians(7)

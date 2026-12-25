@@ -57,6 +57,9 @@ class ExplorerNode(Node):
                 self.trail = [tuple(map(float, line.split())) for line in f if line.strip()]
         # only turn by this many degrees (+ = left, the shorter way round) and stop
         self.turn_by = self.declare_parameter("turn_deg", 0.0).value
+        # stop this close to turn_deg; below 25 the last steps are half as long
+        self.turn_tolerance = min(ex.TURNED, math.radians(
+            self.declare_parameter("turn_tolerance_deg", 25.0).value))
         if self.turn_by:
             self.max_steps = max(self.max_steps, TURN_STEPS)
         self.turn = None  # heading to turn round to before driving to the point
@@ -309,19 +312,25 @@ class ExplorerNode(Node):
         error = ex.heading_error(pose, self.turn)
         path = None
         if self.turn_steps < TURN_STEPS and self.scan is not None:
-            path = ex.turn_path(self.walls(pose), pose, self.turn, banned=banned)
+            fine = {}
+            if self.turn_by and self.turn_tolerance < ex.TURNED and abs(error) < math.radians(45):
+                fine = {"tolerance": self.turn_tolerance, "arc": ex.ARC / 2}
+            path = ex.turn_path(self.walls(pose), pose, self.turn, banned=banned, **fine)
         if not path:
             self.say(f"turned round, {math.degrees(abs(error)):.0f} deg left" if path == []
                      else f"cannot turn further, {math.degrees(abs(error)):.0f} deg left")
             self.turn = None
             return False
         self.turn_steps += 1
-        direction, curvature, length = ex.next_step(path, ex.ARC)
+        direction, curvature, _ = path[0]
+        arc = ex.ARC / 2 if fine else ex.ARC
+        same = [step[:2] for step in path[:round(ex.ARC / arc)]]
+        length = arc * (len(same) if len(set(same)) == 1 else 1)
         side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
         self.publish_path(path)
         self.say(f"turning round, step {self.turn_steps}: {'forward' if direction > 0 else 'reverse'} "
                  f"{side} {length * 100:.0f} cm; {math.degrees(abs(error)):.0f} deg left, "
-                 f"{len(path) * ex.ARC:.2f} m planned")
+                 f"{len(path) * arc:.2f} m planned")
         if not self.drive:
             self.enter("plan")
             return True
