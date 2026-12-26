@@ -9,6 +9,7 @@ import math
 import subprocess
 import time
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Point, PoseStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Path
@@ -23,16 +24,18 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from picarx_control import calibration
 from picarx_control import explore as ex
 from picarx_control.motion import clearance, scan_points
+from picarx_control.tracking import DriveModel, KnownFloor, Track
 
 SPEED = 0.12        # commanded m/s; measured about the same
 CLIMB_SPEED = 0.44  # PWM 55: at 40 only the front wheels got over the threshold
 BOOST_SPEED = 0.20  # extra power on carpet (PWM 25)
 CLIMB_PAST = 0.36   # beyond the edge: the rear wheels (wheelbase 17 cm) must cross too
-COAST = 0.04          # it rolls on after stopping: measured 3-7 cm past the target
 VETO_MEMORY = 8       # steps to remember what base_node stopped for
 EDGE_REACH = 0.60    # react to a low edge this far ahead, while there is room to line up
 LINE_UP_STEPS = 14    # give up lining up after this many steps
 SETTLE = 2.5        # s standing still before judging a step (the map updates every 2 s)
+SETTLE_KNOWN = 0.8  # s, on the way to a point: the map there is ready
+ROLL_ON = 0.30      # m before the end of a stretch: look whether it can go on without a stop
 MAX_STUCK = 3
 TURN_STEPS = 30      # give up turning round after this many steps
 ARRIVED = 0.25       # close enough to a requested point, m
@@ -66,6 +69,14 @@ class ExplorerNode(Node):
         if self.turn_by:
             self.max_steps = max(self.max_steps, TURN_STEPS)
         self.longest = self.step_length(self.declare_parameter("max_step", ex.LONG_STEP).value)
+        # learnt while driving: how the robot itself drives, and the good floor of this map
+        self.model = DriveModel(self.declare_parameter("model_file", "").value or None)
+        self.known = KnownFloor(self.declare_parameter("known_file", "").value or None)
+        self.track = None
+        self.asked = []  # curvatures commanded in this step
+        self.driven = []  # map points passed in this step
+        self.looked = False  # a photo was taken at this stop
+        self.rolled = False  # already tried to go on from this stretch
         self.turn = None  # heading to turn round to before driving to the point
         self.turn_steps = 0
         self.turn_checked = False
@@ -74,6 +85,8 @@ class ExplorerNode(Node):
         self.climbing = False
         self.line = None  # the low edge being lined up with: (centre, heading)
         self.line_steps = 0
+        self.closed = []  # their likely ends, beyond what the camera saw
+        self.detours = 0  # low edges gone round instead
         self.boost = 0  # steps left to drive with more power (carpet)
         self.target_edge = []
         self.given_up = []  # edge points that could not be lined up with
@@ -164,7 +177,8 @@ class ExplorerNode(Node):
         points = stepedge.obstacle_points(stepedge.find_edges(image), self.scan)
         new = [p for p in stepedge.to_map(points, pose)
                if all(math.dist(p, m) > 0.05 for m in self.memory + self.edges)
-               and all(math.dist(p, m) > 0.15 for m in self.crossed)]
+               and all(math.dist(p, m) > 0.15 for m in self.crossed)
+               and p not in self.known]  # it drove over that without extra power
         if new:
             (self.edges if self.climb else self.memory).extend(new)
             nearest = min(math.dist(p, pose[:2]) for p in new)
@@ -199,7 +213,8 @@ class ExplorerNode(Node):
             self.plan_once()
         elif self.phase == "drive":
             self.drive_tick(now)
-        elif self.phase == "settle" and now - self.since > SETTLE:
+        elif self.phase == "settle" and now - self.since > (
+                SETTLE_KNOWN if (self.target or self.turn_by) and not self.climbing else SETTLE):
             self.judge()
         elif self.phase == "done" and self.drive:
             raise SystemExit
@@ -214,11 +229,10 @@ class ExplorerNode(Node):
             self.say(f"arrived at ({pose[0]:.2f}, {pose[1]:.2f})")
             self.enter("done")
             return
-        self.look_for_steps(pose)
-        info = self.map.info
-        data = [self.map.data[i * info.width:(i + 1) * info.width] for i in range(info.height)]
-        grid = ex.Grid(data, info.resolution, info.origin.position.x, info.origin.position.y,
-                       memory=self.obstacles(), start=pose, walls=self.walls(pose), trail=self.trail)
+        if not self.target or not all(ex.move(pose, 1, 0.0, d / 10) in self.known for d in range(1, 7)):
+            self.look_for_steps(pose)
+            self.looked = True
+        grid = self.grid(pose, self.obstacles())
         goals = [g for g in ex.frontiers(grid)
                  if all(math.hypot(g[0] - x, g[1] - y) > 0.3 for x, y in self.blacklist)]
         if self.target:
@@ -243,11 +257,11 @@ class ExplorerNode(Node):
             return
         if self.line is not None and self.line_up(grid, pose, banned):
             return
-        result = ex.follow(grid, pose, self.route, goals)
+        result = ex.follow(grid, pose, self.route, goals, reach=0.35 if self.target else 0.55)
         if result is None or result[0][0][0] in banned:
             # far frontiers need a longer search; spend the time only after a failure
             result = ex.plan(grid, pose, goals, reach=reach, last=self.last_direction,
-                             banned=banned,
+                             banned=banned, aim=2.0 if self.target else 0.0,
                              max_expansions=250000 if self.no_plan or self.target else 60000)
         self.route = result
         took = time.monotonic() - started
@@ -262,6 +276,7 @@ class ExplorerNode(Node):
                 self.edge_retries += 1
                 self.memory = [m for m in self.memory if m not in self.given_up]
                 self.edges.extend(self.given_up)
+                self.closed = []
                 self.given_up, self.no_plan = [], 0
                 self.say("no way round the low edge: trying it again")
                 self.enter("plan")
@@ -285,19 +300,32 @@ class ExplorerNode(Node):
         ahead = ex.edge_ahead(pose, self.edges, reach=max(EDGE_REACH, length + 0.12)) if direction > 0 else None
         if ahead is not None:
             distance, angle = ahead
+            around = None
             line = ex.edge_line(pose, self.edges, reach=max(EDGE_REACH, length + 0.12))
-            if self.drive and line is not None:
+            if line is not None and self.target and self.detours < 3:
+                # going round it is often quicker than getting square in front of it
+                other = ex.plan(self.grid(pose, self.obstacles() + self.edges + ex.closed_edge(self.edges, line)),
+                                pose, goals, reach=reach, last=self.last_direction, banned=banned, aim=2.0,
+                                max_expansions=60000)
+                if other is not None and ex.path_cost(other[0]) <= ex.path_cost(steps) + ex.DETOUR:
+                    self.detours += 1
+                    around = other
+                    self.given_up = [e for e in self.edges if math.dist(e, line[0]) < 0.6]
+                    self.edges = [e for e in self.edges if e not in self.given_up]
+                    self.memory.extend(self.given_up)
+                    self.closed += ex.closed_edge(self.given_up, line)
+                    self.say(f"low edge {distance * 100:.0f} cm ahead: a way round it costs "
+                             f"{max(0.0, ex.path_cost(other[0]) - ex.path_cost(steps)):.1f} m")
+            if around is None and self.drive and line is not None:
                 self.say(f"low edge {distance * 100:.0f} cm ahead, {math.degrees(abs(angle)):.0f} "
                          "deg off head on: lining up")
                 self.line, self.line_steps, self.route = line, 0, None
                 if self.line_up(grid, pose, banned):
                     return
             # cannot line up with it from here: go around for now
-            grid = ex.Grid(data, info.resolution, info.origin.position.x,
-                           info.origin.position.y, memory=self.obstacles() + self.edges,
-                           start=pose, walls=self.walls(pose), trail=self.trail)
-            result = ex.plan(grid, pose, goals, reach=reach, last=self.last_direction,
-                             banned=banned)
+            grid = self.grid(pose, self.obstacles() + self.edges)
+            result = around or ex.plan(grid, pose, goals, reach=reach, last=self.last_direction,
+                                       banned=banned, aim=2.0 if self.target else 0.0)
             if result is None:
                 self.no_way += 1
                 self.say(f"no way around the low edge {distance * 100:.0f} cm ahead, "
@@ -331,7 +359,68 @@ class ExplorerNode(Node):
         if not self.target and self.give_up_on(goal, pose):
             self.enter("plan")
             return
+        if self.target:
+            pieces = self.pieces(steps)
+            if not self.looked and not all(s[2] in self.known for s in steps[:len(pieces)]):
+                self.look_for_steps(pose)  # the path leaves the known floor after all
+                self.looked = True
+                self.enter("plan")
+                return
+            self.start_step(direction, curvature, len(pieces) * ex.ARC, pieces)
+            return
         self.start_step(direction, curvature, length)
+
+    def grid(self, pose, memory):
+        info = self.map.info
+        data = np.asarray(self.map.data, dtype=np.int16).reshape(info.height, info.width)
+        return ex.Grid(data, info.resolution, info.origin.position.x, info.origin.position.y,
+                       memory=memory, start=pose, walls=self.walls(pose), trail=self.trail,
+                       known=self.known if self.target else None)
+
+    def pieces(self, steps):
+        """The part of the path to drive now without a stop, bends included."""
+        clear = 0.0 if self.scan is None or self.boost else clearance(self.scan, 1)
+        count = ex.stretch(steps, () if self.boost else self.known,
+                           ex.step_limit([(steps[0][0], 0.0, None)], clear, self.longest), self.longest)
+        return [(d, k, ex.ARC) for d, k, _ in steps[:count]]
+
+    def roll_on(self):
+        """Near the end of a stretch: go on without a stop where the floor is known."""
+        pose, odom = self.pose("map"), self.pose("odom")
+        if pose is None or odom is None or self.route is None or self.scan is None:
+            return
+        if math.dist(pose[:2], self.target) <= ARRIVED or clearance(self.scan, 1) < 0.45:
+            return
+        grid, goals = self.grid(pose, self.obstacles()), [(*self.target, 1)]
+        left = self.route[0][int(round(self.track.at * 0.01 / ex.ARC)):], self.route[1]
+        result = ex.follow(grid, pose, left, goals, reach=0.35)
+        if result is None:  # drifted off: a new path, but only if it is found at once
+            result = ex.plan(grid, pose, goals, reach=ARRIVED, last=1, max_expansions=5000, aim=2.0)
+        if result is None or result[0][0][0] < 0:
+            return
+        steps = result[0]
+        pieces = self.pieces(steps)
+        ends = [s[2] for s in steps[:len(pieces)]]
+        if (not all(end in self.known for end in ends)
+                or any(math.dist(end[:2], edge) < 0.35 for end in ends for edge in self.edges)):
+            return
+        self.known.add(self.driven)
+        self.driven = []
+        self.learn_pull()
+        self.route = result
+        self.publish_path(steps)
+        self.begin(1, pieces[0][1], len(pieces) * ex.ARC, pieces, odom)
+        self.say(f"going on without a stop: {len(steps) * ex.ARC:.2f} m left")
+
+    def learn_pull(self):
+        """Compare the turn asked for with the one made."""
+        direction, start = self.step[0], self.step[3]
+        pose = self.pose("odom")
+        length = self.track.at * 0.01
+        if pose is None or length < 0.2 or len(self.asked) < 5:
+            return
+        made = math.remainder(pose[2] - start[2], 2 * math.pi) / (direction * length)
+        self.model.learn("pull", direction, made - sum(self.asked) / len(self.asked))
 
     def walls(self, pose):
         """Live lidar points on the map, or None without a scan."""
@@ -343,9 +432,8 @@ class ExplorerNode(Node):
     def turn_round(self, pose, banned):
         """One step of turning towards self.turn. False: finished or not possible."""
         error = ex.heading_error(pose, self.turn)
-        path = None
+        path, fine = None, {}
         if self.turn_steps < TURN_STEPS and self.scan is not None:
-            fine = {}
             if self.turn_by and self.turn_tolerance < ex.TURNED and abs(error) < math.radians(45):
                 fine = {"tolerance": self.turn_tolerance, "arc": ex.ARC / 2}
             path = ex.turn_path(self.walls(pose), pose, self.turn, banned=banned, **fine)
@@ -357,8 +445,12 @@ class ExplorerNode(Node):
         self.turn_steps += 1
         direction, curvature, _ = path[0]
         arc = ex.ARC / 2 if fine else ex.ARC
-        same = [step[:2] for step in path[:round(ex.ARC / arc)]]
-        length = arc * (len(same) if len(set(same)) == 1 else 1)
+        # checked against the live lidar as a whole; nothing watches the floor behind
+        most = 1 if fine else 3 if direction > 0 else 2
+        same = next((i for i, s in enumerate(path) if s[:2] != path[0][:2]), len(path))
+        if fine:
+            most = round(ex.ARC / arc)
+        length = arc * min(same, most)
         side = "straight" if curvature == 0 else ("left" if curvature > 0 else "right")
         self.publish_path(path)
         self.say(f"turning round, step {self.turn_steps}: {'forward' if direction > 0 else 'reverse'} "
@@ -402,7 +494,7 @@ class ExplorerNode(Node):
 
     def obstacles(self):
         """What the planner must avoid besides the map."""
-        return self.memory + [point for point, until in self.vetoed if until > self.steps_done]
+        return self.memory + self.closed + [point for point, until in self.vetoed if until > self.steps_done]
 
     def next_step(self, steps):
         # with extra power the robot coasts further: keep those steps short
@@ -426,25 +518,46 @@ class ExplorerNode(Node):
         self.say("frontier blacklisted: not getting closer")
         return True
 
-    def start_step(self, direction, curvature, length):
+    def start_step(self, direction, curvature, length, pieces=None):
         start = self.pose("odom")
         if start is None:
             self.enter("plan")
             return
+        self.begin(direction, curvature, length, pieces or [(direction, curvature, length)], start)
+
+    def begin(self, direction, curvature, length, pieces, start):
         self.step = (direction, curvature, length, start)
+        self.track = Track(start, pieces)
+        self.asked, self.driven, self.rolled = [], [], False
         self.last_direction = direction
-        self.blocked = False
+        self.blocked = self.looked = False
         self.enter("drive")
 
     def drive_tick(self, now):
         direction, curvature, length, start = self.step
         pose = self.pose("odom")
-        travelled = 0.0 if pose is None else math.dist(start[:2], pose[:2])
-        if (pose is None or self.blocked or travelled >= length - (0.0 if self.climbing else COAST)
+        travelled = 0.0 if pose is None else self.track.update(pose)
+        self.stopped_at = travelled
+        if (self.target and direction > 0 and not (self.rolled or self.climbing or self.blocked or self.boost)
+                and pose is not None and length > ROLL_ON and travelled > length - ROLL_ON):
+            self.rolled = True  # one try: a failed one would only cost time
+            self.roll_on()
+            if not self.rolled:
+                return
+        if (pose is None or self.blocked
+                or travelled >= length - (0.0 if self.climbing else self.model.get("roll", direction))
                 or now - self.since > length / SPEED + 0.8):
             self.stop_robot()
             self.enter("settle")
             return
+        where = self.pose("map")
+        if where is not None:
+            self.driven.append(where[:2])
+        if not self.climbing:  # on a threshold it jumps about: just go straight
+            curvature = self.track.curvature(pose)
+        sharpest = 1 / ex.TURN_RADIUS
+        curvature = max(-sharpest, min(sharpest, curvature - self.model.get("pull", direction)))
+        self.asked.append(curvature)
         msg = Twist()
         msg.linear.z = float(self.climbing)  # base_node: do not slow down near obstacles
         msg.linear.x = direction * (CLIMB_SPEED if self.climbing else BOOST_SPEED if self.boost else SPEED)
@@ -458,9 +571,10 @@ class ExplorerNode(Node):
             self.say("lost TF, stopping")
             self.enter("done")
             return
-        travelled = math.dist(start[:2], pose[:2])
+        travelled = self.track.update(pose)
         self.steps_done += 1
         failed = ex.is_stuck(length, travelled, self.blocked)
+        self.learn(direction, travelled, failed, where)
         if self.route:  # drop the motions just driven
             self.route = self.route[0][round(length / ex.ARC):], self.route[1]
         if self.climbing or failed or self.blocked:
@@ -527,6 +641,21 @@ class ExplorerNode(Node):
             self.start_step(-direction, 0.0, ex.ARC)  # back out the way it came
         else:
             self.enter("plan")
+
+    def learn(self, direction, travelled, failed, where):
+        """Remember for the next drives what this step showed."""
+        if failed or self.blocked:
+            self.known.forget(*where[:2])
+        elif not self.climbing:
+            self.known.add(self.driven)
+            if not self.boost:
+                self.learn_pull()
+                self.model.learn("roll", direction, travelled - self.stopped_at)
+        try:
+            self.known.save()
+            self.model.save()
+        except OSError as error:
+            self.get_logger().warn(f"not remembered: {error}")
 
     def publish_path(self, steps):
         path = Path()

@@ -19,7 +19,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,59}")
-PARTS = ("pgm", "yaml", "posegraph", "data", "json")  # json: where the robot stood when saving
+# json: where the robot stood when saving; known: floor it has driven over (tracking.py)
+PARTS = ("pgm", "yaml", "posegraph", "data", "json", "known")
 MAX_JSON = 64 * 1024
 MAX_UPLOAD = 300 * 1024 * 1024
 MAX_UNPACKED = 1024 * 1024 * 1024
@@ -135,6 +136,16 @@ class MapStore:
 
     def set_last(self, name):
         (self.folder / ".last").write_text(check_name(name))
+
+    def delete(self, name):
+        with self.lock:
+            if not self.exists(name):
+                raise ApiError(404, f"Žemėlapio „{name}“ nėra")
+            for part in sorted(PARTS, key=lambda p: p != "yaml"):  # yaml first: it makes it listed
+                if self.file(name, part).exists():
+                    self.file(name, part).unlink()
+            if self.last() == name:
+                (self.folder / ".last").unlink()
 
     def update(self, name, source):
         """Replace a map by a newer version of it, saved as map.* in the folder source."""
@@ -253,6 +264,8 @@ def post(backend, maps, path, body):
         if not maps.resumable(name):
             raise ApiError(409, "Šiame žemėlapyje nėra „slam_toolbox“ duomenų, todėl jį galima tik peržiūrėti")
         backend.activate_map(name, read_pose(body) or maps.pose(name) or [0.0, 0.0, 0.0])
+    elif path == "/api/maps/delete":
+        backend.delete_map(check_name(body.get("name")))
     elif path == "/api/maps/new":
         explore = body.get("explore") is True
         backend.new_map(int(number(body, "steps", 1, 500)) if explore else None)

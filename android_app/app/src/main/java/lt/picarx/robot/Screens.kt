@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
@@ -130,6 +131,7 @@ fun MapsScreen(robot: RobotViewModel) {
     var saving by rememberSaveable { mutableStateOf(false) }
     var starting by rememberSaveable { mutableStateOf(false) }
     var using by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     var viewing by rememberSaveable { mutableStateOf<String?>(null) }
     var downloading by rememberSaveable { mutableStateOf<String?>(null) }
     var sending by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -201,6 +203,9 @@ fun MapsScreen(robot: RobotViewModel) {
                             IconButton({ downloading = m.name; saveTo.launch("${m.name}.zip") }, enabled = robot.connected && robot.working == null) {
                                 Icon(Icons.Filled.Download, "Atsisiųsti")
                             }
+                            if (m.name != state.active) IconButton({ deleting = m.name }, enabled = idle) {
+                                Icon(Icons.Filled.Delete, "Ištrinti")
+                            }
                         }
                     }
                 }
@@ -220,6 +225,11 @@ fun MapsScreen(robot: RobotViewModel) {
     if (starting) Confirm("Pradėti naują žemėlapį?",
         (if (unsaved) "Dabartinis žemėlapis, jei jo neišsaugojote, dings. " else "") + "Roboto sistema bus paleista iš naujo, tai trunka iki minutės.",
         "Pradėti", { starting = false }, robot::newMap)
+    deleting?.let { name ->
+        Confirm("Ištrinti „$name“?",
+            "Žemėlapis bus ištrintas iš roboto visam laikui. Jei jo dar gali prireikti, pirma atsisiųskite.",
+            "Ištrinti", { deleting = null }) { robot.deleteMap(name) }
+    }
     using?.let { name ->
         Confirm("Naudoti „$name“?",
             (if (unsaved) "Dabartinis neišsaugotas žemėlapis dings. " else "") +
@@ -295,7 +305,8 @@ private fun tiles(s: Sensors): List<Tile> {
     fun value(v: Double?, digits: Int, unit: String) = v?.let { "${it.format(digits)} $unit" } ?: "–"
     fun way(v: Double?, limit: Double) = Tile("", if (v == null && s.points > 0) "laisva" else value(v, 2, "m"),
         if (v != null && v < limit) "per arti: ta kryptimi nevažiuos" else "lidaras", v != null && v < limit)
-    val floor = s.gray.isNotEmpty() && s.gray.min() < 200
+    val limit = s.cal?.floor ?: 200 // a threshold close under them reads up to a quarter less, a drop even less
+    val floor = s.gray.isNotEmpty() && s.gray.min() < limit * 0.75
     return listOf(
         Tile("Baterija", value(s.battery, 2, "V"), if (batteryLow(s.battery)) "laikas įkrauti" else "", batteryLow(s.battery)),
         way(s.front, 0.28).copy(title = "Kliūtis priekyje"),

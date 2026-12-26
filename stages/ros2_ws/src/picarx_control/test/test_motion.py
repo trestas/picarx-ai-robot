@@ -109,3 +109,30 @@ def test_steering_limit_is_the_same_both_ways():
                 left = drive_command(v, hard if v > 0 else -hard, max_steer=limit)[1]
                 assert math.isclose(right, 4.5 + limit) and math.isclose(left, 4.5 - limit)
     assert drive_command(0.2, -5, trim_deg=15, max_steer=25)[1] == 30   # end of the servo
+
+
+THRESHOLD = [190, 199, 176]   # measured standing on one
+
+
+def test_threshold_under_the_sensors_is_not_a_drop():
+    free = np.array([[2.0, 0.0]])
+    assert veto(15, free, 0.0, None, THRESHOLD) is None and veto(-15, free, 0.0, None, THRESHOLD) is None
+    for hole in ([20, 30, 25], [500, 500, 40], [154, 124, 153]):
+        assert veto(15, free, 0.0, None, hole, retreated=0.0) == "cliff"
+        assert veto(-15, free, 0.0, None, hole, retreated=0.0) is None      # may back away
+        assert veto(-15, free, 0.0, None, hole, retreated=3.0) == "cliff"   # but not for ever
+        assert veto(-15, np.array([[-0.2, 0.0]]), 0.0, None, hole, retreated=0.0).startswith("obstacle")
+
+
+def test_threshold_is_not_lifting():
+    from picarx_control.motion import Lifting
+    air, floor = [20, 30, 25], FLOOR
+    robot = Lifting()
+    assert not robot.in_air(THRESHOLD, 200, False)       # switched on while standing on it
+    assert robot.in_air(air, 200, False) and robot.in_air(THRESHOLD, 200, False)
+    assert not robot.in_air(floor, 200, False)
+    assert not robot.in_air(THRESHOLD, 200, True)        # drove onto it, then stands there
+    assert not robot.in_air(THRESHOLD, 200, False)
+    assert not robot.in_air(floor, 200, False)
+    assert robot.in_air(THRESHOLD, 200, False)           # low without driving: held in hands
+    assert not robot.in_air(None, 200, False)

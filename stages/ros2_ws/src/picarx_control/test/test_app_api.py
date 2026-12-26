@@ -160,3 +160,21 @@ def test_goal_in_a_small_gap_moves_to_the_nearest_free_place():
     for bad in ((0.12, 0.12), (3.0, 3.0)):
         with pytest.raises(ApiError):
             free_goal(*grid, bad)
+
+
+def test_deleting_a_map(robot):
+    maps = robot.maps
+    for name in ("a", "ab"):
+        robot("PUT", f"/api/maps/{name}.zip", archive(a__pgm=PGM, a__yaml=YAML, a__posegraph="p", a__data="d"))
+    maps.save_pose("a", (0, 0, 0))
+    maps.set_last("a")
+    maps.delete("a")
+    assert sorted(p.name for p in maps.folder.iterdir()) == ["ab.data", "ab.pgm", "ab.posegraph", "ab.yaml"]
+    maps.set_last("ab")
+    with pytest.raises(api.ApiError):
+        maps.delete("a")
+    assert maps.last() == "ab"
+    assert robot("POST", "/api/maps/delete", {"name": "ab"})[0] == 200     # the robot decides: it knows what is in use
+    assert robot.backend.calls == [("delete_map", "ab")] and maps.exists("ab")
+    for bad in ("../ab", "*", "", None):
+        assert robot("POST", "/api/maps/delete", {"name": bad})[0] == 400

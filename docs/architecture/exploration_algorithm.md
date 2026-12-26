@@ -97,7 +97,9 @@ Su 25 % galia robotas slenksčio neįveikė, su 40 % perlipo tik priekiniai rata
 
 - priekyje kliūtis arčiau 0,28 m (atgal: 0,25 m) nuo roboto centro;
 - ultragarsas du kartus iš eilės rodo mažiau nei 15 cm (vienas trumpas aidas dažniausiai yra trikdys);
-- grindų jutiklis rodo mažiau nei 200 (sugadinti skaitymai `2571, 3085, 3599` praleidžiami);
+- grindų jutiklis rodo mažiau nei 150, t. y. 75 % kalibruotos ribos (sugadinti skaitymai `2571, 3085, 3599`
+  praleidžiami). 170–200 rodo slenkstis prie pat jutiklio, todėl jis nestabdo. Atbulomis nuo krašto
+  leidžiama trauktis iki 3 s;
 - skenas senesnis nei 0,4 s.
 
 **Reakcija į tikrą grindų kraštą neišbandyta, todėl prie laiptų roboto neleisti.** Atbulomis
@@ -129,3 +131,16 @@ slenksčiai; vienas, prie kurio robotas atsidūrė per arti ir 66° kampu, apva�
 - Kliūčių atmintį ir juodąjį sąrašą išsaugoti su žemėlapiu (dabar dingsta baigus darbą).
 - Tęsti tyrinėjimą nuo įrašyto žemėlapio.
 - Vienas paleidimo scenarijus su `explorer_node`.
+
+## Važiavimas į tikslą: mokymasis (`tracking.py`)
+
+- **Kelio laikymasis.** Važiuodamas robotas 10 kartų per sekundę vairuoja į kelio tašką 25 cm priekyje.
+- **Važiavimo modelis** (`~/robot_runtime/driving.json`): kiek traukia į šoną ir kiek nurieda sustabdžius;
+  po kiekvieno žingsnio pataisoma penktadaliu išmatuoto skirtumo.
+- **Pažįstamos grindys** (`<žemėlapis>.known`): kur sėkmingai važiuota be papildomos galios. Ten robotas
+  nefotografuoja ir pratęsia kelią nesustojęs. Užstrigus, suveikus saugikliui ar lipant ta vieta (30 cm) pamirštama.
+- Tyrinėjant sustojama kaip anksčiau: ten reikia palaukti, kol atsinaujins žemėlapis.
+- **Tolimi tikslai.** Ieškant kelio įvertinama ir tai, kiek dar reikia pasisukti, todėl paieška apie 20 kartų greitesnė.
+- **Žemas kraštas.** Jei jį apvažiuoti kainuoja iki 1 m ilgesnio kelio, robotas apvažiuoja iš karto, o ne lygiuojasi.
+- **Nauji daiktai.** Ką lidaras mato arčiau nei 1,5 m, bet žemėlapyje nėra, planuojant laikoma kliūtimi;
+  kelias arti kliūčių (16 cm) laikomas dvigubai brangesniu.

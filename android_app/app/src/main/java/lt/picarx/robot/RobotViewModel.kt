@@ -255,6 +255,10 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveMap(name: String) = send("/api/maps/save", json("name" to name))
+    fun deleteMap(name: String) = send("/api/maps/delete", json("name" to name)) {
+        message = "Žemėlapis „$name“ ištrintas"
+        loadMaps()
+    }
     fun newMap() = send("/api/maps/new")
 
     /** Starts an empty map, then the robot explores by itself. */

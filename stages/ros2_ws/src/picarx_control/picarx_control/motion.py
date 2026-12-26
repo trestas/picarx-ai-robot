@@ -30,8 +30,14 @@ def clearance(points, direction, half_width=0.11):
     return float(x[mask].min()) if mask.any() else math.inf
 
 
-def is_cliff(gray, threshold=CLIFF_RAW):
-    """True if any floor sensor sees no floor. Bad reads are ignored."""
+# A threshold right under the sensors is too close for them and reads 170-200, so between
+# HOLE * limit and the limit something is there: neither floor at its usual distance nor a drop.
+HOLE = 0.75
+RETREAT_TIME = 3.0                # s of reversing allowed without seeing the floor
+
+
+def is_cliff(gray, threshold=CLIFF_RAW * HOLE):
+    """True if any floor sensor sees nothing below it. Bad reads are ignored."""
     return list(gray) != ADC_GARBAGE and min(gray) < threshold
 
 
@@ -86,14 +92,37 @@ def lifted(gray, threshold=CLIFF_RAW):
     return gray is not None and len(gray) == 3 and list(gray) != ADC_GARBAGE and max(gray) < threshold
 
 
+class Lifting:
+    """Tells a robot in the air from one that drove onto a threshold.
+
+    Both can hide the floor from all sensors, but a threshold only while driving onto it.
+    """
+
+    def __init__(self):
+        self.low, self.ledge = False, True  # at the start: standing, until it reads like air
+
+    def in_air(self, gray, threshold, just_drove):
+        low = lifted(gray, threshold)
+        if not low or lifted(gray, threshold * HOLE):
+            self.ledge = False
+        elif not self.low:
+            self.ledge = self.ledge or just_drove
+        self.low = low
+        return low and not self.ledge
+
+
 def veto(speed, points, scan_age, sonar_cm, gray,
-         stop_front=0.28, stop_back=0.25, stop_sonar_cm=15, max_scan_age=0.4, floor=CLIFF_RAW):
-    """Reason why this motion must not happen, or None."""
+         stop_front=0.28, stop_back=0.25, stop_sonar_cm=15, max_scan_age=0.4, floor=CLIFF_RAW, retreated=RETREAT_TIME):
+    """Reason why this motion must not happen, or None.
+
+    retreated: s already reversed without seeing the floor. The floor sensors are in
+    front, so they must not hold the robot at an edge it can back away from.
+    """
     if speed == 0:
         return None
     if points is None or scan_age > max_scan_age:
         return "no fresh scan"
-    if is_cliff(gray, floor):
+    if is_cliff(gray, floor * HOLE) and (speed > 0 or retreated >= RETREAT_TIME):
         return "cliff"
     direction = 1 if speed > 0 else -1
     clear = clearance(points, direction)

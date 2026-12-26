@@ -98,7 +98,7 @@ fun CalibrationScreen(robot: RobotViewModel, onClose: () -> Unit) {
             Stepper("Galios skirtumas", cal?.balance, ready, "%") { robot.calibrate("balance", it) }
         }
         Section("Grindų jutikliai") {
-            Hint("Pastatykite robotą ant įprastų grindų, toliau nuo krašto. Dabar rodo: ${state.sensors.gray.joinToString(" · ").ifEmpty { "–" }}; robotas stabdomas, kai rodmuo mažesnis nei ${cal?.floor ?: "–"}.")
+            Hint("Pastatykite robotą ant įprastų grindų, toliau nuo krašto. Dabar rodo: ${state.sensors.gray.joinToString(" · ").ifEmpty { "–" }}; robotas stabdomas, kai rodmuo mažesnis nei ${cal?.floor?.let { it * 3 / 4 } ?: "–"}.")
             Button({ robot.calibrate("floor") }, enabled = ready) { Text("Išmatuoti šias grindis") }
         }
         Section("Ultragarsas") {

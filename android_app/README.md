@@ -43,12 +43,14 @@ Pirmą kartą įveskite roboto adresą (arba spauskite „Rasti robotą tinkle�
 | Kalibruoti | „Jutikliai“ → „Kalibruoti kamerą ir jutiklius“: kamera, ratų kryptis ir galia, grindų jutikliai, ultragarsas, IMU |
 | Nurodyti tikslą | palieskite žemėlapį – **robotas iškart važiuos ten** |
 | Pakeisti tikslą | palieskite kitą vietą, stabdyti nereikia: robotas pasuks baigęs dabartinį trumpą žingsnį |
+| Važiuoti greičiau ir tiesiau | robotas mokosi pats: įsimena, kaip jį traukia į šoną ir kiek nurieda, o ten, kur žemėlapyje jau sėkmingai važiavo, kitą kartą važiuoja nesustodamas. Naujose vietose sustoja nufotografuoti grindų. Kur užstrigo ar sustabdė saugiklis, vėl važiuoja atsargiai |
 | Tęsti kelią po „SUSTOTI“ | „Tęsti kelią į tikslą“ |
 | Pakeisti žingsnio ilgį | „Trumpiau“, „Ilgiau“: ilgiausias žingsnis 12–60 cm, galima keisti ir važiuojant; prie kliūčių, posūkiuose ir atbulomis žingsniai lieka trumpi |
 | Sukurti naują žemėlapį | „Sukurti naują žemėlapį“: robotas pradeda tuščią žemėlapį ir pats tyrinėja; baigus išsaugokite skiltyje „Žemėlapiai“ |
 | Tyrinėti | „Tyrinėti ir braižyti žemėlapį“, pasirinkus žingsnių skaičių |
 | Sustabdyti | raudonas mygtukas, matomas visose skiltyse |
 | Išsaugoti, naudoti, atsisiųsti, nusiųsti žemėlapį | „Žemėlapiai“; failas – `.zip` |
+| Ištrinti seną žemėlapį | „Žemėlapiai“ → šiukšliadėžė prie žemėlapio; ištrinama visam laikui, todėl pirma paklausiama. Šiuo metu naudojamo ištrinti negalima |
 | Pataisyti roboto vietą išsaugotame žemėlapyje | „Valdymas“ → žmogeliuko mygtukas ant žemėlapio |
 | Vaizdas, nuotraukos, kameros kryptis | „Kamera“; nuotraukos – galerijos aplanke „PiCarX“ |
 

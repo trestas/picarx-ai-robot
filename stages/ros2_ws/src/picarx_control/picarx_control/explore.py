@@ -22,6 +22,8 @@ def set_max_steer(angle):
 
 
 NEAR_WALL = 0.20            # keep to the middle: driving closer than this costs more
+TIGHT = 0.16                # m: closer to the body than this costs still more,
+TIGHT_COST = 2.0            # so that a turn does not swing something into the watched lane
 NEAR_COST = 1.6             # base_node vetoes paths that drift into a wall
 # circles along the robot axis that must stay clear (x offsets, m)
 BODY = (0.0, 0.10)
@@ -31,13 +33,16 @@ STRIP = (-0.08, 0.0, 0.08)  # across the lane base_node watches (half width 0.11
 HEADINGS = 24
 REVERSE_COST = 3.0         # nothing watches the floor behind
 SWITCH_COST = 0.15
+STEER_COST = 0.03          # per change of the steering by half: fewer bends
+NEW_FLOOR_COST = 1.15      # where it has driven before it need not stop to look
+HASTE = 1.1                # to a far point: this much costlier than the best path is allowed
 TURN_BACK_COST = 0.6       # first motion opposes the step just driven: avoid dithering
 
 
 class Grid:
     """Occupancy grid. data[row, col]: -1 unknown, 0..100 occupancy."""
 
-    def __init__(self, data, resolution, origin_x, origin_y, memory=(), start=None, walls=None, trail=()):
+    def __init__(self, data, resolution, origin_x, origin_y, memory=(), start=None, walls=None, trail=(), known=None):
         self.res, self.ox, self.oy = resolution, origin_x, origin_y
         self.data = np.array(data, dtype=np.int16)
         occupied = self.data > 50
@@ -55,6 +60,8 @@ class Grid:
                 row, col = self.cell(x, y)
                 if self.inside(row, col) and driven[row, col]:
                     occupied[row, col] = True
+        if start is not None and walls is not None:
+            self._add_new(occupied, start, walls)
         for x, y in memory:  # obstacles the lidar cannot see
             self._disc(occupied, x, y, 0.08, True)
         self.occupied = occupied
@@ -63,7 +70,32 @@ class Grid:
         if start is not None:  # the floor under the robot is often not mapped yet
             self._disc(unknown, start[0], start[1], 0.25, False)
         self.blocked = blocked | unknown
+        self._lists = None
+        self.tight = self._inflate(occupied, TIGHT).tolist()
         self.near = self._inflate(occupied, NEAR_WALL)
+        self.cost = np.where(self.near, NEAR_COST, 1.0)  # of a metre in each cell
+        if known is not None and known.cells:
+            driven = np.zeros_like(occupied)
+            for a, b in known.cells:
+                row, col = self.cell((a + 0.5) * 0.05, (b + 0.5) * 0.05)
+                if self.inside(row, col):
+                    driven[row, col] = True
+            self.cost[~self._inflate(driven, 0.10)] *= NEW_FLOOR_COST
+
+    def _add_new(self, occupied, start, walls, reach=1.5):
+        """Things the lidar sees close by that are not in the map: put there since.
+
+        Points beside a mapped wall are that wall, a little off: they would close doors.
+        """
+        mapped = self._inflate(self.data > 50, 0.10)
+        hits = {}
+        for x, y in walls:
+            row, col = self.cell(x, y)
+            if math.hypot(x - start[0], y - start[1]) < reach and self.inside(row, col) and not mapped[row, col]:
+                hits[row, col] = hits.get((row, col), 0) + 1
+        for (row, col), n in hits.items():
+            if n > 1 or any((row + i, col + j) in hits for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j):
+                occupied[row, col] = True  # a single point may be noise
 
     def _trust_scan(self, occupied, start, walls, reach=2.5):
         """What the lidar now sees through is free, whatever the map still holds."""
@@ -117,15 +149,20 @@ class Grid:
         return out
 
     def free_pose(self, x, y, yaw, direction):
-        c, s = math.cos(yaw), math.sin(yaw)
+        if self._lists is None:  # much faster to look into than arrays
+            self._lists = self.blocked.tolist(), self.occupied.tolist()
+        blocked, occupied = self._lists
+        rows, cols = self.data.shape
+        c, s = math.cos(yaw) / self.res, math.sin(yaw) / self.res
+        x, y = (x - self.ox) / self.res, (y - self.oy) / self.res
         for offset in BODY:
-            row, col = self.cell(x + offset * c, y + offset * s)
-            if not self.inside(row, col) or self.blocked[row, col]:
+            row, col = math.floor(y + offset * s), math.floor(x + offset * c)
+            if not (0 <= row < rows and 0 <= col < cols) or blocked[row][col]:
                 return False
         for reach in AHEAD if direction > 0 else BEHIND:
             for side in STRIP:
-                row, col = self.cell(x + reach * c - side * s, y + reach * s + side * c)
-                if self.inside(row, col) and self.occupied[row, col]:
+                row, col = math.floor(y + reach * s + side * c), math.floor(x + reach * c - side * s)
+                if 0 <= row < rows and 0 <= col < cols and occupied[row][col]:
                     return False
         return True
 
@@ -176,7 +213,7 @@ def distance_field(grid, goals, reach):
     walls until it runs out of expansions.
     """
     blocked = grid.blocked.tolist()
-    near = grid.near.tolist()
+    cost = grid.cost.tolist()
     rows, cols = grid.blocked.shape
     field = [[math.inf] * cols for _ in range(rows)]
     n = int(reach / grid.res)
@@ -199,18 +236,20 @@ def distance_field(grid, goals, reach):
             a, b = r + dr, c + dc
             if not (0 <= a < rows and 0 <= b < cols) or blocked[a][b]:
                 continue
-            total = d + step * (NEAR_COST if near[a][b] else 1.0)
+            total = d + step * cost[a][b]
             if total < field[a][b]:
                 field[a][b] = total
                 heapq.heappush(queue, (total, a, b))
     return field
 
 
-def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()):
+def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=(), aim=0.0):
     """Arc path to the best frontier. goals: [(x, y, size)].
 
     last: direction of the step just driven (1, -1, or 0 for none).
     banned: directions base_node would veto right now, not allowed as first motion.
+    aim: 1 also counts the turn still needed to face the way to the goal. Without it a
+    search that starts with turning round tries everything within metres first.
     Returns (steps, goal) where steps = [(direction, curvature, end_pose)], or None.
     """
     if not goals:
@@ -221,16 +260,37 @@ def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()
 
     field = distance_field(grid, goals, reach)
 
-    def remaining(x, y):
-        row, col = grid.cell(x, y)
-        return field[row][col] if grid.inside(row, col) else math.inf
+    ways = {}
+
+    def way_on(row, col):
+        """Heading of the shortest way to the goal, over the next 0.4 m or so."""
+        if (row, col) not in ways:
+            r, c = row, col
+            for _ in range(8):
+                r, c = min(((a, b) for a in (r - 1, r, r + 1) for b in (c - 1, c, c + 1)
+                            if grid.inside(a, b)), key=lambda k: field[k[0]][k[1]])
+            ways[row, col] = math.atan2(r - row, c - col) if (r, c) != (row, col) else None
+        return ways[row, col]
+
+    def left(pose):
+        """Estimate of the cost from pose to the goal."""
+        row, col = grid.cell(pose[0], pose[1])
+        metres = field[row][col] if grid.inside(row, col) else math.inf
+        if not aim or metres == math.inf:
+            return metres
+        way = way_on(row, col)
+        if way is None:
+            return HASTE * metres
+        turn = abs(heading_error(pose, way))
+        # an arc, less what it gains; and a little haste, or many equal paths are all tried
+        return HASTE * metres + aim * TURN_RADIUS * (turn - math.sin(turn))
 
     def key(pose, direction):
         row, col = grid.cell(pose[0], pose[1])
         return row, col, int(round(pose[2] / (2 * math.pi / HEADINGS))) % HEADINGS, direction
 
-    motions = [(d, k) for d in (1, -1) for k in (0.0, 1 / TURN_RADIUS, -1 / TURN_RADIUS)]
-    queue = [(remaining(*start[:2]), 0, 0.0, start, 0, ())]
+    motions = [(d, k / TURN_RADIUS) for d in (1, -1) for k in (0.0, 0.5, -0.5, 1.0, -1.0)]
+    queue = [(left(start), 0, 0.0, start, 0, ())]
     seen, best, counter = set(), None, 0
     while queue and counter < max_expansions * len(motions):
         estimate, _, cost, pose, direction, path = heapq.heappop(queue)
@@ -255,18 +315,26 @@ def plan(grid, start, goals, reach=0.35, max_expansions=60000, last=0, banned=()
             end = move(pose, d, curvature, ARC)
             if not (grid.free_pose(*middle, d) and grid.free_pose(*end, d)):
                 continue
-            if remaining(*end[:2]) == math.inf:  # no goal can be reached from there
+            ahead = left(end)
+            if ahead == math.inf or key(end, d) in seen:  # no goal can be reached from there
                 continue
             step = ARC * (REVERSE_COST if d < 0 else 1.0) * (1.05 if curvature else 1.0)
             row, col = grid.cell(end[0], end[1])
-            if grid.near[row, col]:
-                step *= NEAR_COST
+            step *= grid.cost[row, col]
+            c, s = math.cos(end[2]), math.sin(end[2])
+            for offset in (0.0, 0.10, 0.20, 0.28):  # the body and the lane base_node watches
+                row, col = grid.cell(end[0] + offset * c, end[1] + offset * s)
+                if grid.inside(row, col) and grid.tight[row][col]:
+                    step *= TIGHT_COST
+                    break
+            if path:
+                step += STEER_COST * 2 * TURN_RADIUS * abs(curvature - path[-1][1])
             if direction and d != direction:
                 step += SWITCH_COST
             if not path and last and d != last:
                 step += TURN_BACK_COST
             counter += 1
-            heapq.heappush(queue, (cost + step + remaining(*end[:2]), counter, cost + step,
+            heapq.heappush(queue, (cost + step + ahead, counter, cost + step,
                                    end, d, path + ((d, curvature, end),)))
     return None if best is None else (list(best[1]), best[2])
 
@@ -309,8 +377,30 @@ def step_limit(steps, clear_ahead, longest=LONG_STEP):
     direction, curvature, _ = steps[0]
     if direction < 0 or curvature != 0:
         return min(STEP, longest)
-    room = clear_ahead - 0.28 - 0.15
+    room = min(clear_ahead, 10.0) - 0.28 - 0.15  # nothing in sight is infinity
     return min(longest, max(STEP, ARC * math.floor(room / ARC + 1e-9)))
+
+
+KNOWN_STEP = 1.2             # m planned ahead at once over floor driven before
+
+
+def stretch(steps, known, limit, longest=LONG_STEP):
+    """How many motions of a path to drive without a stop, bends included.
+
+    known: the floor driven before; limit: what step_limit allows elsewhere.
+    """
+    direction = steps[0][0]
+    same = next((i for i, s in enumerate(steps) if s[0] != direction), len(steps))
+    if direction > 0:
+        seen = 0
+        while seen < same and seen * ARC < KNOWN_STEP - 1e-9 and steps[seen][2] in known:
+            seen += 1
+        straight = next((i for i, s in enumerate(steps[:same]) if s[1] != 0), same)
+        bends = min(3 * ARC, longest)  # the camera looks straight ahead
+        count = max(min(straight, int(limit / ARC + 1e-9)), int(bends / ARC + 1e-9), seen)
+    else:
+        count = int(min(STEP, longest) / ARC + 1e-9)
+    return max(1, min(same, count))
 
 
 def next_step(steps, max_length=STEP):
@@ -326,6 +416,24 @@ def next_step(steps, max_length=STEP):
 
 MAX_CLIMB_ANGLE = math.radians(12)  # a step is crossed best head on: line up first
 ALONG_ANGLE = math.radians(70)  # an edge this turned runs beside the robot, not across
+
+
+DETOUR = 1.0     # m of longer way that is still quicker than lining up with a low edge
+
+
+def closed_edge(edges, line, beyond=0.3):
+    """The seen part of a low edge, made longer both ways: it hardly ends where the photo does."""
+    (cx, cy), heading = line
+    ux, uy = -math.sin(heading), math.cos(heading)  # along the edge
+    near = [(x - cx) * ux + (y - cy) * uy for x, y in edges if math.hypot(x - cx, y - cy) < 0.6]
+    low, high = min(near, default=0.0) - beyond, max(near, default=0.0) + beyond
+    n = int((high - low) / 0.05) + 1
+    return [(cx + (low + 0.05 * i) * ux, cy + (low + 0.05 * i) * uy) for i in range(n + 1)]
+
+
+def path_cost(steps):
+    """Metres, reversing counted as the planner does."""
+    return sum(ARC * (REVERSE_COST if d < 0 else 1.0) for d, _, _ in steps)
 
 
 def edge_ahead(pose, edges, reach=0.40, half_width=0.11):

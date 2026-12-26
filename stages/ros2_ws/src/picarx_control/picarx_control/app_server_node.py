@@ -30,7 +30,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from picarx_control import battery, locate
 from picarx_control.app_api import ApiError, MapStore, free_goal, make_server, png
 from picarx_control.explore import LONG_STEP
-from picarx_control.motion import clearance, lifted, scan_points, steer_radius
+from picarx_control.motion import Lifting, clearance, scan_points, steer_radius
 
 RUNTIME = Path.home() / "robot_runtime"
 DRIVE_TIMEOUT = 0.4      # s without a message from the app: stop
@@ -190,6 +190,7 @@ class AppServer(Node):
         self.lost = False       # the place in the active map is not trusted: do not write to it
 
         self.battery = battery.Monitor()
+        self.lifting = Lifting()
         self.max_steer = 20.0  # deg; base_node tells the real one
         self.battery_check = None  # result of the last check
 
@@ -347,7 +348,10 @@ class AppServer(Node):
             self.aim(*CAMERA_REST)
             self.camera.reserve(True)
             args = ["ros2", "run", "picarx_control", "explorer_node", "--ros-args",
-                    "-p", "drive:=true", "-p", f"max_step:={self.longest:.2f}"]
+                    "-p", "drive:=true", "-p", f"max_step:={self.longest:.2f}",
+                    "-p", f"model_file:={RUNTIME / 'driving.json'}"]
+            if self.active is not None:
+                args += ["-p", f"known_file:={self.maps.file(self.active, 'known')}"]
             for param in params:
                 args += ["-p", param]
             logs = RUNTIME / "logs"
@@ -513,7 +517,8 @@ class AppServer(Node):
     def watch_lifting(self):
         """A robot carried by hand gets lost: SLAM sees no movement. True while that lasts."""
         now, sensors = time.monotonic(), self.fresh("sensors", 2.5) or {}
-        if lifted(sensors.get("gray"), (sensors.get("cal") or {}).get("floor", 200)):
+        just_drove = now < self.map_until + 2.5
+        if self.lifting.in_air(sensors.get("gray"), (sensors.get("cal") or {}).get("floor", 200), just_drove):
             self.in_air += 1
             # an edge being climbed can hide the floor for a moment
             if self.in_air >= (4 if self.child else 2) and not self.carried:
@@ -743,6 +748,15 @@ class AppServer(Node):
             self.active = None
             self.load_map(name, pose)
         self.background(f"įkeliamas žemėlapis „{name}“", job)
+
+    def delete_map(self, name):
+        with self.lock:  # no job can start meanwhile
+            if self.busy:
+                raise ApiError(409, f"Palaukite: {self.busy}")
+            if name == self.active:
+                raise ApiError(409, "Šis žemėlapis dabar naudojamas. Pirma pasirinkite kitą.")
+            self.maps.delete(name)
+        self.say(f"Žemėlapis „{name}“ ištrintas")
 
     def load_map(self, name, pose):
         from slam_toolbox.srv import DeserializePoseGraph

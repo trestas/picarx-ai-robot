@@ -27,8 +27,8 @@ from std_msgs.msg import String
 from picarx import Picarx
 
 from picarx_control import calibration
-from picarx_control.motion import (drive_command, inner_wheel_cut, lifted, next_duty,
-                                   scan_points, slowed, usual_echo, veto)
+from picarx_control.motion import (CAREFUL_PWM, HOLE, drive_command, inner_wheel_cut, is_cliff,
+                                   lifted, next_duty, scan_points, slowed, usual_echo, veto)
 
 
 STEER_TIME = 0.15  # s for the front wheels to reach a new angle; the rear ones wait
@@ -72,6 +72,7 @@ class BaseNode(Node):
 
         self.points, self.scan_time = None, 0.0
         self.cmd, self.cmd_time = (0, 0.0), 0.0
+        self.retreated = 0.0  # s reversed without seeing the floor
         self.climbing = False  # explorer_node needs full power to get over a threshold
         self.last_status = None
         self.sonar_hits = 0
@@ -234,7 +235,13 @@ class BaseNode(Node):
                     self.sonar_hits = 0
                 gray = self.gray = self.px.get_grayscale_data()
                 reason = veto(speed, self.points, now - self.scan_time, sonar, gray,
-                              stop_front=self.stop_front, floor=self.cal["floor"])
+                              stop_front=self.stop_front, floor=self.cal["floor"],
+                              retreated=self.retreated)
+                if not is_cliff(gray, self.cal["floor"] * HOLE):
+                    self.retreated = 0.0
+                elif not reason:  # backing away from an edge
+                    self.retreated += 0.05
+                    speed = max(speed, -CAREFUL_PWM)
                 if not reason and not self.climbing:
                     speed = slowed(speed, self.points, now - self.scan_time,
                                    usual_echo(self.echoes))
