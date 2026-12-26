@@ -1,6 +1,7 @@
 package lt.picarx.robot
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -133,6 +134,7 @@ private fun StopButton(robot: RobotViewModel) {
 @Composable
 private fun StatusBar(robot: RobotViewModel) {
     val state = robot.state
+    var checkingBattery by rememberSaveable { mutableStateOf(false) }
     val (color, text) = when {
         !robot.configured -> Color.Gray to "Robotas nenurodytas"
         !robot.connected -> StopRed to robot.problem.ifEmpty { "Jungiamasi…" }
@@ -154,7 +156,8 @@ private fun StatusBar(robot: RobotViewModel) {
                 Text(text, Modifier.weight(1f).padding(horizontal = 10.dp), fontWeight = FontWeight.Medium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val volts = state.sensors.battery
-                if (robot.connected && volts != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (robot.connected && volts != null) Row(Modifier.clickable(onClickLabel = "Patikrinti akumuliatorių") { checkingBattery = true }.padding(8.dp, 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     val tint = if (batteryLow(volts)) StopRed else MaterialTheme.colorScheme.onSurface
                     Icon(if (batteryLow(volts)) Icons.Filled.BatteryAlert else Icons.Filled.Battery5Bar, "Baterija", Modifier.size(20.dp), tint)
                     Text(volts.format(1) + " V", color = tint)
@@ -167,6 +170,7 @@ private fun StatusBar(robot: RobotViewModel) {
             robot.working?.let { Text(it, Modifier.padding(16.dp, 6.dp)) }
         }
     }
+    if (checkingBattery) BatteryDialog(robot) { checkingBattery = false }
 }
 
 fun blockedReason(status: String): String {

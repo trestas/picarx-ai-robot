@@ -224,7 +224,7 @@ def post(backend, maps, path, body):
         backend.stop()
     elif path == "/api/drive":
         backend.drive(int(number(body, "dir", -1, 1)), number(body, "steer", -1, 1, 0.0),
-                      number(body, "speed", 0.10, 0.30, 0.12))
+                      number(body, "speed", 0.10, 0.50, 0.12))
     elif path == "/api/turn":  # + = left
         degrees = number(body, "deg", -180, 180)
         if abs(degrees) < 10:
@@ -258,9 +258,11 @@ def post(backend, maps, path, body):
         backend.new_map(int(number(body, "steps", 1, 500)) if explore else None)
     elif path == "/api/calibrate":
         what = body.get("what")
-        if what not in ("pan", "tilt", "steer", "sonar", "balance", "swap", "wheel", "floor", "gyro", "reset"):
+        if what not in ("pan", "tilt", "steer", "max_steer", "sonar", "balance", "swap", "wheel", "floor", "gyro", "reset"):
             raise ApiError(400, "Nežinomas kalibravimas")
         backend.calibrate(what, number(body, "value", -500, 500) if what not in ("floor", "gyro", "reset") else None)
+    elif path == "/api/battery/check":
+        backend.check_battery()
     elif path == "/api/camera/aim":
         backend.aim(number(body, "pan", -35, 35), number(body, "tilt", -35, 35))
     else:

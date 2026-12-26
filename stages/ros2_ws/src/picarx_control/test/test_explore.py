@@ -1,6 +1,7 @@
 import math
 
 import numpy as np
+import pytest
 
 from picarx_control import explore as e
 
@@ -258,3 +259,20 @@ def test_precise_turn_gets_close_to_the_requested_angle():
         heading = math.radians(degrees)
         path = e.turn_path(walls, (0.0, 0.0, 0.0), heading, tolerance=math.radians(7), arc=e.ARC / 2)
         assert path and abs(e.heading_error(path[-1][2], heading)) <= math.radians(7)
+
+
+@pytest.mark.parametrize("angle", [10, 15, 20, 25])
+def test_plans_with_the_chosen_steering_angle(monkeypatch, angle):
+    ratio = e.TURN_RADIUS / e.STEER_RADIUS
+    monkeypatch.setattr(e, "TURN_RADIUS", e.TURN_RADIUS)   # put back afterwards
+    monkeypatch.setattr(e, "STEER_RADIUS", e.STEER_RADIUS)
+    e.set_max_steer(angle)
+    e.set_max_steer(angle)  # again changes nothing
+    assert math.isclose(math.degrees(math.atan(0.17 / e.STEER_RADIUS)), angle)
+    assert math.isclose(e.TURN_RADIUS / e.STEER_RADIUS, ratio)
+    walls = [(x / 20, y) for x in range(-40, 41) for y in (-1.0, 1.0)]
+    for degrees in (30, 90, 180):
+        path = e.turn_path(walls, (0.0, 0.0, 0.0), math.radians(degrees))
+        assert path and len(path) <= 30    # explorer_node gives up after TURN_STEPS
+    steps, goal = e.plan(open_floor(), (0, 0, 0), [(-1.2, 0.5, 20)])
+    assert math.hypot(steps[-1][2][0] - goal[0], steps[-1][2][1] - goal[1]) <= 0.36

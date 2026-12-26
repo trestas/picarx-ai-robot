@@ -34,10 +34,12 @@ Pirmą kartą įveskite roboto adresą (arba spauskite „Rasti robotą tinkle�
 |---|---|
 | Įjungti lidarą, variklius ir žemėlapio kūrimą | „Valdymas“ → „Įjungti roboto sistemą“ (iki 1 min.) |
 | Važiuoti pačiam | laikykite nuspaudę rodyklę; atleidus robotas sustoja |
-| Greičiau, lėčiau | 10–30 cm/s, tik važiuojant rankiniu būdu |
+| Greičiau, lėčiau | 10–50 cm/s, tik važiuojant rankiniu būdu; greičiau nei 30 cm/s važiuoja tik kai priekyje laisva bent 65 cm, arčiau kliūties pats pristabdo. Prie laiptų ir kraštų važiuokite lėtai |
+| Pakeisti didžiausią ratų posūkio kampą | „Valdymas“, po rodyklėmis: 10–25° į abi puses, robotui stovint. Įsimenama robote, pagal jį robotas planuoja ir savo kelią |
 | Pasisukti N laipsnių | 10–180°, kairėn arba dešinėn, maždaug 7° tikslumu |
 | Įjungti robotą | robotas pats įjungia sistemą ir stovėdamas ieško savo vietos: pirma paskutiniame naudotame žemėlapyje, tada kituose; neradęs pradeda naują |
 | Žemėlapio pataisymai | važiuodamas pagal išsaugotą žemėlapį robotas jį taiso ir sustojęs įsimena; stovint, pakėlus ar pernešant žemėlapis nesikeičia, o pastatytas robotas savo vietos ieško iš naujo; pirmasis variantas lieka kaip „<pavadinimas>_pradinis“ |
+| Patikrinti akumuliatorių | palieskite baterijos rodmenį viršuje arba „Jutikliai“ → „Patikrinti akumuliatorių“. Robotas turi stovėti: apie 10 s tik matuojama įtampa, ratai nesisuka |
 | Kalibruoti | „Jutikliai“ → „Kalibruoti kamerą ir jutiklius“: kamera, ratų kryptis ir galia, grindų jutikliai, ultragarsas, IMU |
 | Nurodyti tikslą | palieskite žemėlapį – **robotas iškart važiuos ten** |
 | Pakeisti tikslą | palieskite kitą vietą, stabdyti nereikia: robotas pasuks baigęs dabartinį trumpą žingsnį |

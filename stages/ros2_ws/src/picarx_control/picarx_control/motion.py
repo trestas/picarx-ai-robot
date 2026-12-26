@@ -10,6 +10,9 @@ except ImportError:  # slower brute force, fine for tests
 
 ADC_GARBAGE = [2571, 3085, 3599]  # bytes returned on a bad I2C read
 CLIFF_RAW = 200                   # dark wood reads 430-830
+WHEELBASE = 0.17                  # m
+SERVO_END = 30.0                  # deg, the vendor library goes no further
+CAREFUL_PWM = 38                  # 0.30 m/s: the stop distances in veto() are meant for this
 
 
 def scan_points(ranges, angle_min, angle_increment, min_r=0.12, max_r=8.0):
@@ -32,29 +35,50 @@ def is_cliff(gray, threshold=CLIFF_RAW):
     return list(gray) != ADC_GARBAGE and min(gray) < threshold
 
 
-def drive_command(v, w, wheelbase=0.17, trim_deg=4.5, max_steer=24.0,
-                  pwm_per_mps=125.0, min_pwm=12, max_pwm=55):
+def steer_radius(angle):
+    """Radius to command so that the front wheels turn by `angle` degrees."""
+    return WHEELBASE / math.tan(math.radians(angle))
+
+
+def drive_command(v, w, wheelbase=WHEELBASE, trim_deg=4.5, max_steer=20.0,
+                  pwm_per_mps=125.0, min_pwm=12, max_pwm=63):
     """Twist (v m/s, w rad/s) -> (signed motor speed, servo angle; positive = right).
 
+    max_steer: largest turn from straight ahead, the same to both sides.
     An Ackermann base cannot turn in place, so v near zero means stop.
     """
     if abs(v) < 0.01:
         return 0, 0.0
     left = math.degrees(math.atan(wheelbase * w / v))  # signed v: correct in reverse too
-    servo = max(-max_steer, min(max_steer, -left + trim_deg))
+    left = max(-max_steer, min(max_steer, left))
+    servo = max(-SERVO_END, min(SERVO_END, trim_deg - left))
     pwm = int(round(min(max_pwm, max(min_pwm, abs(v) * pwm_per_mps))))
     return (pwm if v > 0 else -pwm), servo
 
 
-def wheel_speeds(speed, servo, trim_deg=4.5):
-    """Signed (left, right) rear motor speeds: the wheel inside the turn is slower.
+def inner_wheel_cut(speed, servo, trim_deg=4.5, track=0.117, real=0.34 / 0.45):
+    """Duty (%) to take from the (left, right) rear motor: the inner wheel turns slower.
 
-    servo: positive = right. The vendor library slows the outer wheel when going
-    forward, and one wheel even when driving straight with a trimmed servo.
+    servo: positive = right. real: measured turning radius / the one its angle should give.
+    The motors get 50 % + speed / 2, and measured on the floor
+    that makes 0.15 m/s at 57 % but only 0.24 at 81 %, i.e. speed ~ duty - 18. So the cut
+    is made in duty: scaling `speed` instead hardly changed how fast the wheel turned.
     """
     right_turn = servo - trim_deg
-    inner = speed * (100 - min(30.0, abs(right_turn))) / 100
-    return (speed, inner) if right_turn > 0 else (inner, speed)
+    half = track / 2 * math.tan(math.radians(abs(right_turn))) / (WHEELBASE * real)
+    duty = 50 + abs(speed) / 2
+    cut = duty - max(50.0, 18 + (duty - 18) * (1 - half) / (1 + half))
+    return (0.0, cut) if right_turn > 0 else (cut, 0.0)
+
+
+def next_duty(now, target, step=8.0):
+    """Signed motor duty (%) one control tick later: no jumps, so the wheels do not jerk.
+
+    A standing or reversing wheel starts at 50 %, below which it hardly turns.
+    """
+    if now * target <= 0:
+        now = math.copysign(min(50.0, abs(target)), target)
+    return now + max(-step, min(step, target - now))
 
 
 def lifted(gray, threshold=CLIFF_RAW):
@@ -78,6 +102,30 @@ def veto(speed, points, scan_age, sonar_cm, gray,
     if speed > 0 and sonar_cm is not None and 0 < sonar_cm < stop_sonar_cm:
         return f"sonar {sonar_cm:.0f} cm"
     return None
+
+
+def usual_echo(echoes):
+    """Middle of the last sonar readings, cm; None when most had no echo.
+
+    At speed about one reading in five is a false short echo from the motors.
+    """
+    ordered = sorted(e if e is not None and e > 0 else math.inf for e in echoes)
+    middle = ordered[len(ordered) // 2] if ordered else math.inf
+    return middle if math.isfinite(middle) else None
+
+
+def slowed(speed, points, scan_age, sonar_cm, slow_from=0.65):
+    """Speed allowed after veto(): fast only with free space ahead and a recent scan.
+
+    From 0.65 m there is time to drop from 0.5 m/s to 0.3 before the stop distance.
+    """
+    if abs(speed) <= CAREFUL_PWM:
+        return speed
+    near = clearance(points, 1 if speed > 0 else -1) < slow_from
+    echo = speed > 0 and sonar_cm is not None and 0 < sonar_cm < slow_from * 100
+    if near or echo or scan_age > 0.25:
+        return CAREFUL_PWM if speed > 0 else -CAREFUL_PWM
+    return speed
 
 
 def _nearest(ref):

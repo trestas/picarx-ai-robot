@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from picarx_control.motion import ADC_GARBAGE, drive_command, icp, is_cliff, scan_points, veto
+from picarx_control.motion import ADC_GARBAGE, drive_command, icp, is_cliff, scan_points, slowed, usual_echo, veto
 
 FLOOR = [600, 550, 650]
 
@@ -62,12 +62,50 @@ def test_veto():
     assert veto(0, None, 9.0, None, [0, 0, 0]) is None
 
 
+def test_fast_only_with_free_space():
+    fast, _ = drive_command(0.5, 0.0)
+    assert fast > 60 and drive_command(5.0, 0.0)[0] == 63
+    free, near = np.array([[2.0, 0.0]]), np.array([[0.6, 0.0]])
+    assert slowed(fast, free, 0.1, 150) == fast and slowed(-fast, near, 0.1, None) == -fast
+    assert slowed(fast, near, 0.1, None) == 38 and slowed(-fast, -near, 0.1, None) == -38
+    assert slowed(fast, free, 0.3, None) == 38 and slowed(fast, free, 0.1, 50) == 38
+    assert slowed(15, near, 0.3, 20) == 15     # slow driving is as before
+
+
+def test_single_false_echoes_do_not_slow_down():
+    assert usual_echo([150, 20, 160, -1, 25]) == 150
+    assert usual_echo([-1, 20, -2, -1, 25]) is None and usual_echo([]) is None
+    assert usual_echo([-1, 60, 55, 20, 50]) == 55
+
+
+def test_wheel_power_changes_smoothly():
+    from picarx_control.motion import next_duty
+    duty, seen = 0.0, []
+    for target in [81] * 5 + [63] * 4 + [-81] * 5:
+        duty = next_duty(duty, target)
+        seen.append(duty)
+    assert seen == [58, 66, 74, 81, 81, 73, 65, 63, 63, -58, -66, -74, -81, -81]
+
+
 def test_inner_wheel_is_slower_both_ways():
-    from picarx_control.motion import lifted, wheel_speeds
-    assert wheel_speeds(37, 4.5) == (37, 37)
-    for speed in (37, -37):
-        left, right = wheel_speeds(speed, 24.0)     # right turn
-        assert left == speed and 0.7 < right / left < 0.9
-        left, right = wheel_speeds(speed, -16.0)    # left turn
-        assert right == speed and 0.7 < left / right < 0.9
+    from picarx_control.motion import inner_wheel_cut, lifted
+    assert inner_wheel_cut(62, 4.5) == (0, 0)
+    for speed in (62, -62):
+        left, right = inner_wheel_cut(speed, 24.0)     # right turn
+        assert left == 0 and 15 < right < 20
+        left, right = inner_wheel_cut(speed, -16.0)    # left turn
+        assert right == 0 and 15 < left < 20
+    assert 5 < inner_wheel_cut(15, 24.0)[1] <= 7.5     # never below 50 % duty: it would stall
     assert lifted([20, 30, 25]) and not lifted([20, 450, 25]) and not lifted(None)
+
+
+def test_steering_limit_is_the_same_both_ways():
+    from picarx_control.motion import steer_radius
+    for limit in (10, 20, 25):
+        for v in (0.2, -0.2):
+            w = abs(v) / steer_radius(limit)
+            for hard in (w, 5 * w):
+                right = drive_command(v, -hard if v > 0 else hard, max_steer=limit)[1]
+                left = drive_command(v, hard if v > 0 else -hard, max_steer=limit)[1]
+                assert math.isclose(right, 4.5 + limit) and math.isclose(left, 4.5 - limit)
+    assert drive_command(0.2, -5, trim_deg=15, max_steer=25)[1] == 30   # end of the servo

@@ -3,6 +3,7 @@ package lt.picarx.robot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -32,6 +33,14 @@ class LogicTest {
         val after = v.moved(center, Offset(20f, 5f), 1.7f, size).toWorld(center, size)
         assertEquals(before.x, after.x, 0.001f)
         assertEquals(before.y, after.y, 0.001f)
+    }
+
+    @Test fun batteryIsCheckedOnlyWhileStanding() {
+        val standing = RobotState(on = true)
+        assertNull(batteryCheckProblem(true, standing))
+        for (s in listOf(standing.copy(mode = "manual"), standing.copy(mode = "goal"), standing.copy(busy = "x"), RobotState()))
+            assertNotNull(batteryCheckProblem(true, s))
+        assertNotNull(batteryCheckProblem(false, standing))
     }
 
     @Test fun names() {

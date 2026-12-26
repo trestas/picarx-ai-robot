@@ -9,6 +9,7 @@ import json
 import math
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 HOME = Path("/home/arvydas")
@@ -26,7 +27,11 @@ from std_msgs.msg import String
 from picarx import Picarx
 
 from picarx_control import calibration
-from picarx_control.motion import drive_command, lifted, scan_points, veto, wheel_speeds
+from picarx_control.motion import (drive_command, inner_wheel_cut, lifted, next_duty,
+                                   scan_points, slowed, usual_echo, veto)
+
+
+STEER_TIME = 0.15  # s for the front wheels to reach a new angle; the rear ones wait
 
 
 class BaseNode(Node):
@@ -44,6 +49,8 @@ class BaseNode(Node):
         self.px = Picarx()
         self.px.stop()
         self.px.set_dir_servo_angle(self.trim)
+        self.servo, self.steer_until = self.trim, 0.0
+        self.duty = [0.0, 0.0]  # signed, left and right wheel, while driving
         self.aim = (0.0, -5.0)  # stepedge.py assumes this camera pose
         self.point_camera()
         # Before the IMU: opening an ADC scans the I2C bus, which knocks a running
@@ -65,8 +72,10 @@ class BaseNode(Node):
 
         self.points, self.scan_time = None, 0.0
         self.cmd, self.cmd_time = (0, 0.0), 0.0
+        self.climbing = False  # explorer_node needs full power to get over a threshold
         self.last_status = None
         self.sonar_hits = 0
+        self.echoes = deque(maxlen=5)
         self.sonar = self.gray = None  # last readings, for /base/sensors
 
         self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
@@ -83,7 +92,9 @@ class BaseNode(Node):
 
     def on_cmd(self, msg):
         self.wheel_until = 0.0
-        self.cmd = drive_command(msg.linear.x, msg.angular.z, trim_deg=self.trim)
+        self.cmd = drive_command(msg.linear.x, msg.angular.z, trim_deg=self.trim,
+                                 max_steer=self.cal["max_steer"])
+        self.climbing = msg.linear.z > 0.5
         self.cmd_time = time.monotonic()
 
     def on_aim(self, msg):
@@ -105,6 +116,10 @@ class BaseNode(Node):
         try:
             request = json.loads(msg.data)
             what, value = request["what"], request.get("value")
+            if what == "max_steer":  # harmless right after driving: used from the next command
+                self.set_calibration(what, calibration.checked(what, float(value)))
+                self.publish_sensors()  # the app shows the new value at once
+                return
             if time.monotonic() - self.cmd_time < 1.0:
                 raise calibration.CalibrationError("Kalibruoti galima tik robotui stovint")
             if what in ("pan", "tilt", "steer", "balance", "swap"):
@@ -146,10 +161,13 @@ class BaseNode(Node):
         elif name in ("pan", "tilt"):
             self.point_camera()
 
-    def run_motors(self, left, right):
-        """Signed speeds of the rear wheels; the motors are mounted mirrored."""
+    def run_motors(self, left, right, cut=(0.0, 0.0)):
+        """Signed speeds of the rear wheels and the duty taken from each.
+
+        The motors are mounted mirrored.
+        """
         balance = self.cal["balance"]
-        less = [max(0.0, balance), max(0.0, -balance)]
+        less = [cut[0] + max(0.0, balance), cut[1] + max(0.0, -balance)]
         speeds = [left, right]
         if self.cal["swap"]:
             less.reverse()
@@ -158,6 +176,14 @@ class BaseNode(Node):
         for motor, speed in ((1, speeds[0]), (2, -speeds[1])):
             if speed:
                 self.px.set_motor_speed(motor, speed)
+
+    def drive_wheels(self, speed, cut):
+        """Bring both wheels towards their own power, as fast as the front wheels steer."""
+        full = 50 + int(abs(speed) / 2)  # what the vendor library makes of speed
+        for i in (0, 1):
+            target = math.copysign(full - cut[i], speed)
+            self.duty[i] = target if self.climbing else next_duty(self.duty[i], target)
+        self.run_motors(speed, speed, [full - abs(d) for d in self.duty])
 
     def try_wheel(self, now):
         """Turn one wheel in the air. False when there is nothing to try."""
@@ -198,6 +224,7 @@ class BaseNode(Node):
             try:
                 sonar = self.distance() if speed > 0 else None
                 self.sonar = sonar
+                self.echoes.append(sonar)
                 # one short echo while driving is usually motor noise: need two in a row
                 if sonar is not None and 0 < sonar < 15:
                     self.sonar_hits += 1
@@ -208,6 +235,9 @@ class BaseNode(Node):
                 gray = self.gray = self.px.get_grayscale_data()
                 reason = veto(speed, self.points, now - self.scan_time, sonar, gray,
                               stop_front=self.stop_front, floor=self.cal["floor"])
+                if not reason and not self.climbing:
+                    speed = slowed(speed, self.points, now - self.scan_time,
+                                   usual_echo(self.echoes))
             except Exception as e:
                 reason = f"sensor error: {e}"
             status = f"blocked: {reason}" if reason else f"drive speed={speed} servo={servo:.0f}"
@@ -222,11 +252,21 @@ class BaseNode(Node):
                 except Exception as e:
                     self.wheel_until = 0.0
                     self.cal_note = f"Nepavyko: {e}"
+            if speed == 0:
+                self.duty = [0.0, 0.0]
             if speed == 0 and not trying:
                 self.px.stop()
             elif speed:
+                rolling = self.duty[0] * speed > 0
+                if abs(servo - self.servo) > 8 and not rolling:
+                    self.steer_until = now + STEER_TIME
+                self.servo = servo
                 self.px.set_dir_servo_angle(servo)
-                self.run_motors(*wheel_speeds(speed, servo, self.trim))
+                if now < self.steer_until:
+                    self.px.stop()
+                    self.duty = [0.0, 0.0]
+                else:
+                    self.drive_wheels(speed, inner_wheel_cut(speed, servo, self.trim))
 
         self.status_pub.publish(String(data=status))
         if status != self.last_status:

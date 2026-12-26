@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.roundToInt
 
 /** The robot understood the request and refused it, or could not carry it out. */
 class RobotError(val status: Int, message: String) : IOException(message)
@@ -19,7 +20,10 @@ data class SavedMap(val name: String, val info: MapInfo, val size: Long, val sav
 data class Imu(val roll: Double, val pitch: Double, val yaw: Double, val rate: Double, val accel: Double)
 data class LogLine(val time: Long, val text: String)
 
-data class Calibration(val pan: Double, val tilt: Double, val steer: Double, val sonar: Double, val floor: Int, val gyro: Double, val balance: Double, val swap: Boolean, val note: String)
+data class Calibration(val pan: Double, val tilt: Double, val steer: Double, val sonar: Double, val floor: Int, val gyro: Double, val balance: Double, val swap: Boolean, val maxSteer: Int?, val note: String)
+
+/** Result of the last battery check; [driving] is the lowest voltage of a recent drive. */
+data class BatteryCheck(val volts: Double, val percent: Int, val level: String, val text: String, val driving: Double?, val time: Long)
 
 data class Sensors(
     val battery: Double? = null, val sonar: Double? = null, val gray: List<Int> = emptyList(),
@@ -33,6 +37,7 @@ data class RobotState(
     val status: String? = null, val log: List<LogLine> = emptyList(), val pose: Pose? = null,
     val goal: Point? = null, val path: List<Point> = emptyList(), val scan: List<Point> = emptyList(),
     val active: String? = null, val map: MapInfo? = null, val step: Int = 48, val sensors: Sensors = Sensors(),
+    val batteryCheck: BatteryCheck? = null,
 ) {
     /** The robot is driving by itself. */
     val auto get() = mode == "goal" || mode == "explore" || mode == "turn"
@@ -64,6 +69,10 @@ fun parseState(text: String): RobotState {
         scan = o.optJSONArray("scan").map { a, i -> a.getJSONArray(i).point() },
         active = o.text("active"), step = o.optInt("step", 48),
         map = o.optJSONObject("map")?.let { mapInfo(it, it.getLong("id")) },
+        batteryCheck = o.optJSONObject("battery_check")?.let {
+            BatteryCheck(it.getDouble("volts"), it.getInt("percent"), it.getString("level"), it.getString("text"),
+                it.double("driving"), it.getLong("time"))
+        },
         sensors = Sensors(
             battery = s.double("battery"), sonar = s.double("sonar"),
             gray = s.optJSONArray("gray").map { a, i -> a.getInt(i) },
@@ -76,7 +85,7 @@ fun parseState(text: String): RobotState {
             cal = s.optJSONObject("cal")?.let {
                 Calibration(it.getDouble("pan"), it.getDouble("tilt"), it.getDouble("steer"), it.getDouble("sonar"),
                     it.getInt("floor"), it.getDouble("gyro"),
-                    it.optDouble("balance", 0.0), it.optDouble("swap", 0.0) > 0.5, it.optString("note"))
+                    it.optDouble("balance", 0.0), it.optDouble("swap", 0.0) > 0.5, it.double("max_steer")?.roundToInt(), it.optString("note"))
             },
         ),
     )

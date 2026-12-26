@@ -4,12 +4,23 @@ import math
 
 import numpy as np
 
+from picarx_control.motion import steer_radius
+
 TURN_RADIUS = 0.34          # measured on the robot, left and right
 # commanded to get it; the car turns tighter than the bicycle model says. A larger
 # steering angle makes the front wheels stick
 STEER_RADIUS = 0.45
 ARC = 0.12                  # length of one planner motion, m
 BODY_RADIUS = 0.11
+
+
+def set_max_steer(angle):
+    """Plan with the turning radius that this largest front wheel angle (deg) gives."""
+    global TURN_RADIUS, STEER_RADIUS
+    TURN_RADIUS *= steer_radius(angle) / STEER_RADIUS
+    STEER_RADIUS = steer_radius(angle)
+
+
 NEAR_WALL = 0.20            # keep to the middle: driving closer than this costs more
 NEAR_COST = 1.6             # base_node vetoes paths that drift into a wall
 # circles along the robot axis that must stay clear (x offsets, m)

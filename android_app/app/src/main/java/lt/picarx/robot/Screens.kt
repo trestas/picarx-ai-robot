@@ -117,7 +117,7 @@ private fun NameDialog(title: String, action: String, initial: String, taken: Li
     )
 }
 
-private fun stamp(pattern: String, seconds: Long = System.currentTimeMillis() / 1000) =
+fun stamp(pattern: String, seconds: Long = System.currentTimeMillis() / 1000) =
     SimpleDateFormat(pattern, Locale("lt")).format(Date(seconds * 1000))
 
 // --- maps ---
@@ -311,6 +311,7 @@ private fun tiles(s: Sensors): List<Tile> {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SensorsScreen(robot: RobotViewModel) {
     val state = robot.state
@@ -323,13 +324,18 @@ fun SensorsScreen(robot: RobotViewModel) {
         CalibrationScreen(robot) { calibrating = false }
         return
     }
+    var checkingBattery by rememberSaveable { mutableStateOf(false) }
+    if (checkingBattery) BatteryDialog(robot) { checkingBattery = false }
     LazyVerticalGrid(GridCells.Adaptive(160.dp), contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!state.on) item(span = { GridItemSpan(maxLineSpan) }) {
             Text("Roboto sistema išjungta, todėl daugumos duomenų nėra.", Modifier.padding(4.dp))
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Row { FilledTonalButton({ calibrating = true }, enabled = state.on && !state.auto) { Text("Kalibruoti kamerą ir jutiklius") } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton({ checkingBattery = true }) { Text("Patikrinti akumuliatorių") }
+                FilledTonalButton({ calibrating = true }, enabled = state.on && !state.auto) { Text("Kalibruoti kamerą ir jutiklius") }
+            }
         }
         items(tiles(state.sensors)) { t ->
             Surface(shape = RoundedCornerShape(16.dp), color = if (t.alert) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainer) {

@@ -27,10 +27,10 @@ from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from picarx_control import locate
+from picarx_control import battery, locate
 from picarx_control.app_api import ApiError, MapStore, free_goal, make_server, png
-from picarx_control.explore import LONG_STEP, STEER_RADIUS
-from picarx_control.motion import clearance, lifted, scan_points
+from picarx_control.explore import LONG_STEP
+from picarx_control.motion import clearance, lifted, scan_points, steer_radius
 
 RUNTIME = Path.home() / "robot_runtime"
 DRIVE_TIMEOUT = 0.4      # s without a message from the app: stop
@@ -43,6 +43,8 @@ GOAL_STEPS = 150
 MAP_AFTER = 1.5         # s after the wheels stop during which scans may still change the map
 KEEP_AFTER = 5.0        # s at rest after which corrections of a saved map are written to it
 KEEP_EVERY = 180.0      # s, the same during a long drive
+CLOCK_SET = Path("/run/systemd/timesync/synchronized")  # made by systemd-timesyncd
+CLOCK_WAIT = 60.0       # s to wait for it; without internet it never comes
 BOOTED = 300              # s after power-on during which the service start means "robot switched on"
 
 
@@ -187,6 +189,10 @@ class AppServer(Node):
         self.slam_paused = None  # unknown
         self.lost = False       # the place in the active map is not trusted: do not write to it
 
+        self.battery = battery.Monitor()
+        self.max_steer = 20.0  # deg; base_node tells the real one
+        self.battery_check = None  # result of the last check
+
         self.tf = Buffer()
         TransformListener(self.tf, self)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -194,8 +200,7 @@ class AppServer(Node):
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
         self.create_subscription(Imu, "/imu", self.on_imu, 10)
         self.create_subscription(String, "/base/status", self.on_status, 10)
-        self.create_subscription(String, "/base/sensors",
-                                 lambda m: self.note("sensors", json.loads(m.data)), 10)
+        self.create_subscription(String, "/base/sensors", self.on_sensors, 10)
         self.create_subscription(String, "/explorer/state", self.on_explorer, 10)
         self.create_subscription(PathMsg, "/explorer/path", self.on_path, 1)
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
@@ -228,7 +233,14 @@ class AppServer(Node):
         self.note("status", msg.data)
         if msg.data.startswith("drive"):
             self.driven = True
+            self.battery.drove()
             self.map_until = max(self.map_until, time.monotonic() + MAP_AFTER)
+
+    def on_sensors(self, msg):
+        sensors = json.loads(msg.data)
+        self.note("sensors", sensors)
+        self.battery.add(sensors.get("battery"))
+        self.max_steer = (sensors.get("cal") or {}).get("max_steer", self.max_steer)
 
     def on_explorer(self, msg):
         if self.goal and msg.data == "goal is ({:.2f}, {:.2f})".format(*self.goal):
@@ -270,7 +282,7 @@ class AppServer(Node):
             if direction and time.monotonic() - self.command_time < DRIVE_TIMEOUT:
                 msg = Twist()
                 msg.linear.x = direction * speed
-                msg.angular.z = msg.linear.x * steer / STEER_RADIUS  # signed v: right in reverse too
+                msg.angular.z = msg.linear.x * steer / steer_radius(self.max_steer)  # signed v: right in reverse too
                 self.cmd_pub.publish(msg)
             else:
                 self.halt()
@@ -591,7 +603,34 @@ class AppServer(Node):
             raise ApiError(409, "Kalibruoti galima tik robotui stovint")
         self.calibrate_pub.publish(String(data=json.dumps({"what": what, "value": value})))
 
+    def check_battery(self):
+        """Ten seconds of standing still; base_node keeps reading as always."""
+        self.ready()
+        if self.mode != "idle":
+            raise ApiError(409, "Akumuliatorių galima tikrinti tik robotui stovint")
+
+        def job():
+            self.battery_check = None
+            self.battery_check = {**self.battery.check(), "time": int(time.time())}
+        self.background("tikrinamas akumuliatorius (apie 10 s)", job)
+
+    def wait_for_clock(self):
+        """After a power cut the clock is hours behind; its jump crashes slam_toolbox."""
+        if CLOCK_SET.exists():
+            return
+        title, self.busy = self.busy, "laukiama tikslaus laiko iš interneto (iki 1 min.)"
+        end = time.monotonic() + CLOCK_WAIT
+        while not CLOCK_SET.exists():
+            if time.monotonic() > end:
+                self.say("Tikslus laikas negautas: jei jis pasikeis vėliau, sistemą reikės įjungti iš naujo")
+                break
+            time.sleep(0.5)
+        else:
+            time.sleep(1)
+        self.busy = title
+
     def start_stack(self):
+        self.wait_for_clock()
         self.keep_changes()
         self.script("stop_explorer_mapping.sh")  # or its last messages would look new
         self.forget()
@@ -779,6 +818,7 @@ class AppServer(Node):
                 "id": self.map_count, "resolution": grid.info.resolution,
                 "origin": [grid.info.origin.position.x, grid.info.origin.position.y],
                 "width": grid.info.width, "height": grid.info.height},
+            "battery_check": self.battery_check,
             "camera": self.aimed, "step": round(self.longest * 100),
             "sensors": {**(self.fresh("sensors", 5.0) or {}), **near, "imu": self.fresh("imu"),
                         "points": 0 if points is None else len(points), "cpu": cpu_temperature(),

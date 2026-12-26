@@ -33,7 +33,9 @@ import java.util.Date
 import java.util.Locale
 
 const val MIN_SPEED = 0.10f
-const val MAX_SPEED = 0.30f
+const val MAX_SPEED = 0.50f
+const val MIN_STEER = 10  // degrees, as on the robot
+const val MAX_STEER = 25
 const val SPEED_STEP = 0.04f
 val STEP_LENGTHS = listOf(12, 24, 36, 48, 60)  // cm
 
@@ -155,28 +157,33 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
         val robot = api ?: return
         driving = viewModelScope.launch {
             // one request at a time, so that "released" is always the last one to arrive
-            var failure: String? = null
-            while (failure == null) {
-                val (dir, side) = held ?: break
-                val body = json("dir" to dir, "steer" to side, "speed" to speed.toDouble())
-                try {
-                    withContext(Dispatchers.IO) { robot.post("/api/drive", body, 500, 700) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failure = explain(e)
+            do {
+                while (true) {
+                    val (dir, side) = held ?: break
+                    val body = json("dir" to dir, "steer" to side, "speed" to speed.toDouble())
+                    try {
+                        withContext(Dispatchers.IO) { robot.post("/api/drive", body, 500, 700) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        message = explain(e)
+                        held = null
+                    }
+                    delay(100)
                 }
-                delay(100)
-            }
-            if (failure != null) message = failure
-            held = null
-            // if this is lost, the robot stops by itself after 0.4 s
-            runCatching { withContext(Dispatchers.IO) { robot.post("/api/drive", json("dir" to 0), 500, 700) } }
+                // if this is lost, the robot stops by itself after 0.4 s
+                runCatching { withContext(Dispatchers.IO) { robot.post("/api/drive", json("dir" to 0), 500, 700) } }
+            } while (held != null)  // another button was pressed meanwhile
         }
     }
 
     fun release() {
         held = null
+    }
+
+    /** Does nothing when another button is already held. */
+    fun release(direction: Int, steer: Int) {
+        if (held == direction to steer) held = null
     }
 
     fun stop() {
@@ -204,6 +211,12 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putFloat("speed", speed).apply()
     }
 
+    /** Largest turn of the front wheels, kept on the robot; it plans its own paths with it too. */
+    fun changeMaxSteer(by: Int) {
+        val now = state.sensors.cal?.maxSteer ?: return
+        calibrate("max_steer", (now + by).coerceIn(MIN_STEER, MAX_STEER).toDouble())
+    }
+
     fun turn(degrees: Int) = send("/api/turn", json("deg" to degrees))
     /** Drives there at once; while already driving to a goal, changes it. */
     fun goTo(p: Point) = send("/api/goal", json("x" to p.x.toDouble(), "y" to p.y.toDouble(), "go" to true))
@@ -217,6 +230,7 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
     fun explore(steps: Int) = send("/api/start", json("what" to "explore", "steps" to steps))
     fun system(on: Boolean) = send("/api/system", json("on" to on))
     fun calibrate(what: String, value: Double? = null) = send("/api/calibrate", json("what" to what, "value" to value))
+    fun checkBattery() = send("/api/battery/check")
     fun aim(pan: Float, tilt: Float) = send("/api/camera/aim", json("pan" to pan.toDouble(), "tilt" to tilt.toDouble()))
 
     // --- maps ---

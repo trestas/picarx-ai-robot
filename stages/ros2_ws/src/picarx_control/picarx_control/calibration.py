@@ -7,14 +7,15 @@ FILE = Path.home() / "robot_runtime" / "calibration.json"
 DEFAULTS = {
     "pan": 0.0, "tilt": 0.0,  # deg added so that 0 is straight ahead and level
     "steer": 4.5,             # servo angle that drives straight, deg
+    "max_steer": 20.0,        # largest turn of the front wheels to either side, deg
     "sonar": 0.0,             # cm added to the reading
     "floor": 200,             # raw reading below which the floor is missing
     "balance": 0.0,           # % of power taken from the left wheel (+) or the right one (-)
-    "swap": 1.0,              # 1: motor 1 is the right wheel (seen on this robot)
+    "swap": 0.0,              # 1: motor 1 is the right wheel; here it is the left (tried in the air)
     "gyro": 0.0,              # rad/s shown by the gyro while standing
 }
 # narrow on purpose: no calibration may switch off a safety check
-LIMITS = {"pan": (-20, 20), "tilt": (-20, 20), "steer": (-10, 15), "sonar": (-5, 5),
+LIMITS = {"pan": (-20, 20), "tilt": (-20, 20), "steer": (-10, 15), "max_steer": (10, 25), "sonar": (-5, 5),
           "floor": (150, 400), "balance": (-10, 10), "swap": (0, 1), "gyro": (-0.1, 0.1)}
 
 

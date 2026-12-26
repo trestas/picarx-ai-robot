@@ -62,19 +62,24 @@ def test_key_is_required(robot):
     assert robot.backend.calls == []
 
 
+def test_battery_check_reaches_the_robot(robot):
+    assert robot("POST", "/api/battery/check", {})[0] == 200
+    assert robot.backend.calls == [("check_battery",)]
+
+
 def test_commands_reach_the_robot(robot):
-    assert robot("POST", "/api/drive", {"dir": -1, "steer": 0.5, "speed": 0.2})[0] == 200
+    assert robot("POST", "/api/drive", {"dir": -1, "steer": 0.5, "speed": 0.5})[0] == 200
     assert robot("POST", "/api/turn", {"deg": -45})[0] == 200
     assert robot("POST", "/api/goal", {"x": 1, "y": -2})[0] == 200
     assert robot("POST", "/api/goal", {"x": 3, "y": 4, "go": True})[0] == 200
     assert robot("POST", "/api/goal", {})[0] == 200
     assert robot("POST", "/api/stop", {})[0] == 200
-    assert robot.backend.calls == [("drive", -1, 0.5, 0.2), ("turn", -45.0), ("set_goal", (1.0, -2.0), False),
+    assert robot.backend.calls == [("drive", -1, 0.5, 0.5), ("turn", -45.0), ("set_goal", (1.0, -2.0), False),
                                    ("set_goal", (3.0, 4.0), True), ("set_goal", None), ("stop",)]
 
 
 @pytest.mark.parametrize("path, body", [
-    ("/api/drive", {"dir": 1, "speed": 2.0}), ("/api/drive", {"dir": 1, "steer": float("nan")}),
+    ("/api/drive", {"dir": 1, "speed": 0.6}), ("/api/drive", {"dir": 1, "speed": 2.0}), ("/api/drive", {"dir": 1, "steer": float("nan")}),
     ("/api/drive", {"dir": "1"}), ("/api/turn", {"deg": 5}), ("/api/turn", {}),
     ("/api/calibrate", {"what": "motor"}), ("/api/calibrate", {"what": "pan"}), ("/api/step", {"cm": 5}), ("/api/step", {"cm": 100}), ("/api/start", {"what": "dance"}), ("/api/maps/save", {"name": "../x"}),
     ("/api/maps/save", {"name": "-rf"}), ("/api/drive", b"[1]"), ("/api/drive", b"{")])

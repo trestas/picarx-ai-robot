@@ -20,6 +20,7 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from picarx_control import calibration
 from picarx_control import explore as ex
 from picarx_control.motion import clearance, scan_points
 
@@ -40,6 +41,8 @@ ARRIVED = 0.25       # close enough to a requested point, m
 class ExplorerNode(Node):
     def __init__(self):
         super().__init__("explorer_node")
+        # fixed for this run: the app changes it only while no explorer is running
+        ex.set_max_steer(calibration.load()["max_steer"])
         self.drive = self.declare_parameter("drive", False).value
         self.max_steps = self.budget = self.declare_parameter("max_steps", 5).value
         self.image = self.declare_parameter("debug_image", "").value
@@ -443,6 +446,7 @@ class ExplorerNode(Node):
             self.enter("settle")
             return
         msg = Twist()
+        msg.linear.z = float(self.climbing)  # base_node: do not slow down near obstacles
         msg.linear.x = direction * (CLIMB_SPEED if self.climbing else BOOST_SPEED if self.boost else SPEED)
         msg.angular.z = msg.linear.x * curvature * ex.TURN_RADIUS / ex.STEER_RADIUS
         self.cmd_pub.publish(msg)

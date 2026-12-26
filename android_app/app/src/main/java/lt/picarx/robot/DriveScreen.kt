@@ -236,6 +236,22 @@ fun DrivePad(robot: RobotViewModel) {
                 Text("Greičiau", maxLines = 1)
             }
         }
+        val steer = state.sensors.cal?.maxSteer
+        val canChange = ready && state.mode == "idle" && steer != null
+        Text("Didžiausias ratų posūkio kampas", style = MaterialTheme.typography.labelLarge)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton({ robot.changeMaxSteer(-1) }, Modifier.weight(1f), enabled = canChange && steer!! > MIN_STEER, contentPadding = PaddingValues(8.dp)) {
+                Icon(Icons.Filled.Remove, null, Modifier.size(18.dp))
+                Text("Mažiau", maxLines = 1)
+            }
+            Text(steer?.let { "$it°" } ?: "–", fontWeight = FontWeight.Bold)
+            FilledTonalButton({ robot.changeMaxSteer(1) }, Modifier.weight(1f), enabled = canChange && steer!! < MAX_STEER, contentPadding = PaddingValues(8.dp)) {
+                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                Text("Daugiau", maxLines = 1)
+            }
+        }
+        Text("Didesnis kampas – staigesnis posūkis. Jei priekiniai ratai stringa ar slysta, sumažinkite. Galioja ir robotui važiuojant pačiam.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -260,7 +276,7 @@ private fun HoldButton(
                     } while (event.changes.any { it.pressed })
                 } finally {  // also when the finger is taken over or the screen goes away
                     pressed = false
-                    robot.release()
+                    robot.release(direction, steer)
                 }
             }
         },
