@@ -376,8 +376,6 @@ fun SensorsScreen(robot: RobotViewModel) {
 fun SettingsScreen(robot: RobotViewModel) {
     var address by rememberSaveable { mutableStateOf(robot.address) }
     var key by rememberSaveable { mutableStateOf(robot.key) }
-    var turningOff by rememberSaveable { mutableStateOf(false) }
-    val state = robot.state
     Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Section("Roboto adresas") {
             OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Adresas, pvz., 192.168.88.155") },
@@ -398,12 +396,5 @@ fun SettingsScreen(robot: RobotViewModel) {
             if (robot.configured) Text(if (robot.connected) "Prisijungta" else robot.problem.ifEmpty { "Jungiamasi…" },
                 color = if (robot.connected) Good else MaterialTheme.colorScheme.error)
         }
-        if (robot.connected) Section("Roboto sistema") {
-            Text(if (state.on) "Įjungta: veikia lidaras, varikliai ir žemėlapio kūrimas." else "Išjungta: robotas nejudės.")
-            if (state.on) OutlinedButton({ turningOff = true }, enabled = state.busy.isEmpty() && !state.auto) { Text("Išjungti sistemą") }
-            else Button({ robot.system(true) }, enabled = state.busy.isEmpty()) { Text("Įjungti sistemą") }
-        }
     }
-    if (turningOff) Confirm("Išjungti roboto sistemą?", (if (state.active == null) "Neišsaugotas žemėlapis dings. " else "") + "Pats kompiuteris robote liks įjungtas.",
-        "Išjungti", { turningOff = false }) { robot.system(false) }
 }

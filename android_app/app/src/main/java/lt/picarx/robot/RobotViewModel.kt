@@ -225,6 +225,12 @@ class RobotViewModel(app: Application) : AndroidViewModel(app) {
         STEP_LENGTHS.getOrNull(i)?.let { send("/api/step", json("cm" to it)) }
     }
 
+    fun listen(on: Boolean) = send("/api/voice", json("listen" to on))
+    fun repeatHeard(on: Boolean) = send("/api/voice", json("repeat" to on))
+    fun say(text: String) = send("/api/voice", json("say" to text))
+
+    fun reboot() = send("/api/reboot") { message = "Robotas perkraunamas, palaukite apie 2 minutes" }
+
     fun clearGoal() = send("/api/goal")
     fun driveToGoal() = send("/api/start", json("what" to "goal"))
     fun explore(steps: Int) = send("/api/start", json("what" to "explore", "steps" to steps))

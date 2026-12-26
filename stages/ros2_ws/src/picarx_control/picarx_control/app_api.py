@@ -276,6 +276,15 @@ def post(backend, maps, path, body):
         backend.calibrate(what, number(body, "value", -500, 500) if what not in ("floor", "gyro", "reset") else None)
     elif path == "/api/battery/check":
         backend.check_battery()
+    elif path == "/api/reboot":
+        backend.reboot()
+    elif path == "/api/voice":
+        listen, repeat, say = body.get("listen"), body.get("repeat"), body.get("say")
+        if not all(v is None or isinstance(v, bool) for v in (listen, repeat)):
+            raise ApiError(400, "Netinkama reikšmė: listen")
+        if say is not None and not (isinstance(say, str) and 0 < len(say.strip()) <= 300):
+            raise ApiError(400, "Tekstas turi būti nuo 1 iki 300 ženklų")
+        backend.voice.request(listen=listen, repeat=repeat, say=say)
     elif path == "/api/camera/aim":
         backend.aim(number(body, "pan", -35, 35), number(body, "tilt", -35, 35))
     else:

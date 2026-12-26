@@ -31,6 +31,7 @@ from picarx_control import battery, locate
 from picarx_control.app_api import ApiError, MapStore, free_goal, make_server, png
 from picarx_control.explore import LONG_STEP
 from picarx_control.motion import Lifting, clearance, scan_points, steer_radius
+from picarx_control.voice import Voice
 
 RUNTIME = Path.home() / "robot_runtime"
 DRIVE_TIMEOUT = 0.4      # s without a message from the app: stop
@@ -167,6 +168,7 @@ class AppServer(Node):
         self.lock = threading.RLock()
         self.maps = MapStore(RUNTIME / "maps")
         self.camera = Camera()
+        self.voice = Voice(log=RUNTIME / "logs" / "voice.log")
         self.log = deque(maxlen=40)
         self.seen = {}  # name -> (value, time received)
         self.map, self.map_count = None, 0
@@ -602,6 +604,23 @@ class AppServer(Node):
                 self.say(f"Žemėlapio „{name}“ pataisymai neįsiminti: jis per daug pasikeitė, patikrinkite roboto vietą")
             self.on_disk()
 
+    def reboot(self):
+        """Stop, keep the map changes and restart the robot's computer."""
+        self.stop()
+        end = time.monotonic() + 3
+        while self.child is not None and time.monotonic() < end:
+            time.sleep(0.05)
+
+        def job():
+            self.keep_changes()
+            done = subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "reboot"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=30)
+            if done.returncode:
+                raise ApiError(500, "Perkrauti neleidžiama. Vieną kartą paleiskite robote "
+                                    "~/robot_runtime/scripts/allow_app_reboot.sh")
+            time.sleep(60)  # stay "busy" until the computer goes down
+        self.background("robotas perkraunamas (apie 2 min.)", job)
+
     def calibrate(self, what, value):
         self.ready()
         if self.mode != "idle":
@@ -833,6 +852,7 @@ class AppServer(Node):
                 "origin": [grid.info.origin.position.x, grid.info.origin.position.y],
                 "width": grid.info.width, "height": grid.info.height},
             "battery_check": self.battery_check,
+            "voice": self.voice.state(),
             "camera": self.aimed, "step": round(self.longest * 100),
             "sensors": {**(self.fresh("sensors", 5.0) or {}), **near, "imu": self.fresh("imu"),
                         "points": 0 if points is None else len(points), "cpu": cpu_temperature(),
@@ -843,6 +863,7 @@ class AppServer(Node):
         if self.child is not None:
             self.kill(self.child)
         self.camera.stop()
+        self.voice.close()
         if rclpy.ok():
             self.cmd_pub.publish(Twist())
 

@@ -20,7 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Battery5Bar
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
@@ -62,6 +64,8 @@ enum class Tab(val title: String, val icon: ImageVector) {
     Maps("Žemėlapiai", Icons.Filled.Map),
     Camera("Kamera", Icons.Filled.PhotoCamera),
     Sensors("Jutikliai", Icons.Filled.Sensors),
+    Voice("Balsas", Icons.Filled.Mic),
+    System("Sistema", Icons.Filled.PowerSettingsNew),
     Settings("Ryšys", Icons.Filled.Settings),
 }
 
@@ -100,6 +104,8 @@ fun RobotApp(robot: RobotViewModel) {
                             Tab.Maps -> MapsScreen(robot)
                             Tab.Camera -> CameraScreen(robot, wide)
                             Tab.Sensors -> SensorsScreen(robot)
+                            Tab.Voice -> VoiceScreen(robot)
+                            Tab.System -> SystemScreen(robot)
                             Tab.Settings -> SettingsScreen(robot)
                         }
                         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))

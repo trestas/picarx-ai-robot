@@ -19,6 +19,11 @@ data class MapInfo(val id: Long, val resolution: Float, val originX: Float, val 
 data class SavedMap(val name: String, val info: MapInfo, val size: Long, val saved: Long, val usable: Boolean)
 data class Imu(val roll: Double, val pitch: Double, val yaw: Double, val rate: Double, val accel: Double)
 data class LogLine(val time: Long, val text: String)
+data class VoiceLine(val id: Long, val time: Long, val said: Boolean, val text: String, val command: String?)
+data class Voice(
+    val listening: Boolean = false, val repeat: Boolean = false, val state: String = "off",
+    val partial: String = "", val error: String = "", val lines: List<VoiceLine> = emptyList(),
+)
 
 data class Calibration(val pan: Double, val tilt: Double, val steer: Double, val sonar: Double, val floor: Int, val gyro: Double, val balance: Double, val swap: Boolean, val maxSteer: Int?, val note: String)
 
@@ -38,6 +43,7 @@ data class RobotState(
     val goal: Point? = null, val path: List<Point> = emptyList(), val scan: List<Point> = emptyList(),
     val active: String? = null, val map: MapInfo? = null, val step: Int = 48, val sensors: Sensors = Sensors(),
     val batteryCheck: BatteryCheck? = null,
+    val voice: Voice? = null,
 ) {
     /** The robot is driving by itself. */
     val auto get() = mode == "goal" || mode == "explore" || mode == "turn"
@@ -72,6 +78,14 @@ fun parseState(text: String): RobotState {
         batteryCheck = o.optJSONObject("battery_check")?.let {
             BatteryCheck(it.getDouble("volts"), it.getInt("percent"), it.getString("level"), it.getString("text"),
                 it.double("driving"), it.getLong("time"))
+        },
+        voice = o.optJSONObject("voice")?.let { v ->
+            Voice(v.optBoolean("listening"), v.optBoolean("repeat"), v.optString("state", "off"),
+                v.optString("partial"), v.optString("error"),
+                v.optJSONArray("lines").map { a, i -> a.getJSONArray(i).let {
+                    VoiceLine(it.getLong(0), it.getLong(1), it.getString(2) == "said", it.getString(3),
+                        if (it.isNull(4)) null else it.getString(4))
+                } })
         },
         sensors = Sensors(
             battery = s.double("battery"), sonar = s.double("sonar"),

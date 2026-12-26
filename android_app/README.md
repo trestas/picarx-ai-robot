@@ -48,6 +48,8 @@ Pirmą kartą įveskite roboto adresą (arba spauskite „Rasti robotą tinkle�
 | Pakeisti žingsnio ilgį | „Trumpiau“, „Ilgiau“: ilgiausias žingsnis 12–60 cm, galima keisti ir važiuojant; prie kliūčių, posūkiuose ir atbulomis žingsniai lieka trumpi |
 | Sukurti naują žemėlapį | „Sukurti naują žemėlapį“: robotas pradeda tuščią žemėlapį ir pats tyrinėja; baigus išsaugokite skiltyje „Žemėlapiai“ |
 | Tyrinėti | „Tyrinėti ir braižyti žemėlapį“, pasirinkus žingsnių skaičių |
+| Kalbėti su robotu (lietuviškai, atpažįstama pačiame robote) | „Balsas“: įjungti klausymą; matomas atpažintas tekstas, galima įrašyti, ką robotas pasakytų. Atpažintos komandos kol kas nevykdomos |
+| Įjungti ar išjungti roboto sistemą, perkrauti robotą | „Sistema“; perkrovimui vieną kartą robote paleiskite `allow_app_reboot.sh` |
 | Sustabdyti | raudonas mygtukas, matomas visose skiltyse |
 | Išsaugoti, naudoti, atsisiųsti, nusiųsti žemėlapį | „Žemėlapiai“; failas – `.zip` |
 | Ištrinti seną žemėlapį | „Žemėlapiai“ → šiukšliadėžė prie žemėlapio; ištrinama visam laikui, todėl pirma paklausiama. Šiuo metu naudojamo ištrinti negalima |
